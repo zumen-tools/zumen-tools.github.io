@@ -261,7 +261,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.0（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.1（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -875,7 +875,10 @@ function findRegions(removed, added, w, h, p, recolor) {
       const pts = [[e, f], [e + ux * W, f + uy * W], [e + vx * H, f + vy * H], [e + ux * W + vx * H, f + uy * W + vy * H]]
         .map(([x, y]) => vp.convertToViewportPoint(x, y));
       const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
-      items.push({ text: s, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+      // 文字列の中心線（始点→終点）と文字の高さ。1 文字ずつの位置を出すのに使う（PDF によって文字列の区切り方が違うため）
+      const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], A0 = mid(pts[0], pts[2]), A1 = mid(pts[1], pts[3]);
+      items.push({ text: s, raw: it.str, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys),
+        line: [A0[0], A0[1], A1[0], A1[1]], ch: Math.hypot(pts[2][0] - pts[0][0], pts[2][1] - pts[0][1]) });
       sizes.push(vl);
     }
     sizes.sort((x, y) => x - y);
@@ -1042,12 +1045,59 @@ function findRegions(removed, added, w, h, p, recolor) {
     const tx = m.ar * cx - m.ai * cy + m.br - cx, ty = m.ai * cx + m.ar * cy + m.bi - cy;
     return { identity: false, th, sc, tx, ty, cx, cy };
   }
+  // 文字列を 1 文字ずつに分ける。旧版「4RC」と新版「4R」「C」のように、見た目は同じで区切り方だけ違うものを同じとみなすため
+  function toChars(items) {
+    const out = [];
+    items.forEach((it, idx) => {
+      const raw = it.raw, L = it.line;
+      if (!raw || !L || [...raw].length < 2) {
+        out.push({ c: it.text, it, idx, i: 0, x: (it.x0 + it.x1) / 2, y: (it.y0 + it.y1) / 2, h: Math.min(it.x1 - it.x0, it.y1 - it.y0), hw: 0 });
+        return;
+      }
+      const cs = [...raw], n = cs.length, h = it.ch || Math.min(it.x1 - it.x0, it.y1 - it.y0);
+      const ux = (L[2] - L[0]) / n, uy = (L[3] - L[1]) / n, hw = Math.hypot(ux, uy);
+      cs.forEach((c, i) => {
+        if (!c.trim()) return;
+        out.push({ c, it, idx, i, x: L[0] + ux * (i + 0.5), y: L[1] + uy * (i + 0.5), h, hw });
+      });
+    });
+    return out;
+  }
+  // 1 文字でも対応のつかなかった文字列だけを、元の文字列のまま残す（「0K079」→「0K080」のように全体で見せるため）
+  function regroup(chars) {
+    const seen = new Set(), out = [];
+    for (const q of chars) if (!seen.has(q.idx)) { seen.add(q.idx); const it = q.it; out.push({ text: it.text, x0: it.x0, y0: it.y0, x1: it.x1, y1: it.y1 }); }
+    return out;
+  }
   function textDiff(old, neu, T) {
     if (!T.identity) {
       const c = Math.cos(T.th), s = Math.sin(T.th);
       const mv = (x, y) => { x -= T.cx; y -= T.cy; return [T.sc * (c * x - s * y) + T.cx + T.tx, T.sc * (s * x + c * y) + T.cy + T.ty]; };
       neu = neu.map((n) => { const [a, b] = mv(n.x0, n.y0), [p, q] = mv(n.x1, n.y1);
-        return { text: n.text, x0: Math.min(a, p), y0: Math.min(b, q), x1: Math.max(a, p), y1: Math.max(b, q) }; });
+        const L = n.line ? [...mv(n.line[0], n.line[1]), ...mv(n.line[2], n.line[3])] : null;
+        return { text: n.text, raw: n.raw, line: L, ch: n.ch && n.ch * T.sc, x0: Math.min(a, p), y0: Math.min(b, q), x1: Math.max(a, p), y1: Math.max(b, q) }; });
+    }
+    // まず 1 文字ずつ照合し、同じ文字がほぼ同じ位置にあるものは「変更なし」として外す
+    {
+      const oc = toChars(old), nc = toChars(neu), G2 = 3, g2 = new Map();
+      oc.forEach((q, i) => { const k = `${q.c}\u0000${Math.floor(q.x / G2)},${Math.floor(q.y / G2)}`; (g2.get(k) || g2.set(k, []).get(k)).push(i); });
+      const usedO = new Uint8Array(oc.length), restN = [];
+      for (const q of nc) {
+        // 許容：文字幅の 6 割（文字幅は文字列の長さ÷文字数で見積もるので、幅の違う字が混じっても届くように）
+        const tol = Math.max(0.75, q.hw ? 0.6 * q.hw : 0.5 * q.h);
+        const cx = Math.floor(q.x / G2), cy = Math.floor(q.y / G2), sp = Math.ceil(tol / G2);
+        let best = -1, bd = tol;
+        for (let dx = -sp; dx <= sp; dx++) for (let dy = -sp; dy <= sp; dy++) {
+          for (const i of g2.get(`${q.c}\u0000${cx + dx},${cy + dy}`) || []) {
+            if (usedO[i]) continue;
+            const d = Math.hypot(oc[i].x - q.x, oc[i].y - q.y);
+            if (d <= bd) { best = i; bd = d; }
+          }
+        }
+        if (best >= 0) usedO[best] = 1; else restN.push(q);
+      }
+      old = regroup(oc.filter((_, i) => !usedO[i]));
+      neu = regroup(restN);
     }
     const G = 4, cell = (r) => { const [x, y] = cen(r); return [Math.floor(x / G), Math.floor(y / G)]; };
     const grid = new Map();
