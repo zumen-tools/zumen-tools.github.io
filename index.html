@@ -198,6 +198,22 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); color: var(--ac
   font-size: 11px; font-weight: 700; line-height: 1; padding: 2px 4px; border-radius: 3px 3px 0 0;
 }
 .ob.sel { border-width: 3px; box-shadow: 0 0 0 3px rgba(255,150,0,.35); }
+.ob.ok { border-color: #1a9f5a; border-style: dashed; }
+.ob.ok span { background: #1a9f5a; }
+.ob.ok span::after { content: ' ✓'; }
+.ckc { width: 22px; text-align: center; }
+.ckc input { width: 16px; height: 16px; cursor: pointer; vertical-align: middle; }
+tr.okrow td:not(.ckc) { opacity: .55; }
+.memo { color: var(--text); background: var(--surface-2); border-radius: 4px; padding: 0 5px; margin-right: 4px; }
+.ckprog { font-size: 13px; margin-bottom: 6px; }
+.ckprog b { color: #1a9f5a; }
+.dreview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px; }
+.dreview label { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; cursor: pointer; }
+.dreview input[type=checkbox] { width: 18px; height: 18px; }
+.dreview input[type=text] { font: inherit; flex: 1; min-width: 200px; max-width: 480px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
+.pchip.allok { border-color: #1a9f5a; }
+.pchip.allok span { color: #1a9f5a; }
+.pchip.cur.allok span, .pchip.cur.has span { color: inherit; }
 .strips { display: none; }
 .strips.on { display: block; }
 .strip { margin-bottom: 14px; }
@@ -276,7 +292,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.1（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.2（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -443,7 +459,8 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
       </div>
       <div>
         <p class="step-title" style="margin-bottom:6px">変更箇所一覧</p>
-        <div class="howto" style="font-size:12px;margin-bottom:6px">クリックで拡大図を表示。位置は図面左上からの mm</div>
+        <div class="howto" style="font-size:12px;margin-bottom:6px">クリックで拡大図を表示。位置は図面左上からの mm。左のチェックで「確認済み」にできます</div>
+        <div class="ckprog" id="ckProg"></div>
         <div class="list" id="list"></div>
       </div>
     </div>
@@ -459,6 +476,11 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
         <button class="ghost" id="dNext">次の箇所 ▶</button>
       </div>
       <div class="dnote" id="dNote"></div>
+      <div class="dreview">
+        <label><input type="checkbox" id="dOk"> 確認済み</label>
+        <input type="text" id="dMemo" list="memoPresets" maxlength="200" placeholder="メモ（例：設計変更どおり／要問い合わせ）">
+        <datalist id="memoPresets"><option value="設計変更どおり"><option value="問題なし"><option value="要問い合わせ"><option value="要修正"><option value="変更ではない（誤検出）"></datalist>
+      </div>
       <div class="dview" id="dView"><canvas id="dCanvas"></canvas></div>
     </div>
   </section>
@@ -1821,7 +1843,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     let releaseLock = null;
     if (navigator.locks) navigator.locks.request('zumen-diff-run', () => new Promise((res) => { releaseLock = res; })).catch(() => {});
     hideNotices(); closeDetail();
-    state.results = new Map(); state.runPages = pages; state.result = null; state.userPicked = false;
+    state.results = new Map(); state.runPages = pages; state.result = null; state.userPicked = false; state.histId = 0;
     pdfMsg(''); state.pdfPending = false;
     $('result').classList.remove('on');
     setNavDisabled(true); renderPagesBar();
@@ -1921,7 +1943,9 @@ function findRegions(removed, added, w, h, p, recolor) {
       else if (r && r.error) { cls += ' err'; label = 'エラー'; done++; }
       else if (r) {
         done++; total += r.regions.length; if (r.regions.length) withCh++;
-        label = r.regions.length ? `${r.regions.length} 件` : '変更なし'; cls += r.regions.length ? ' has' : ' none';
+        const nOk = r.regions.filter((g) => g.ok).length;
+        label = r.regions.length ? (nOk === r.regions.length ? `✓ ${nOk} 件確認` : nOk ? `${r.regions.length} 件・確認 ${nOk}` : `${r.regions.length} 件`) : '変更なし';
+        cls += r.regions.length ? ' has' : ' none'; if (r.regions.length && nOk === r.regions.length) cls += ' allok';
       } else { cls += ' wait'; label = state.computing === pg ? '比較中…' : '待ち'; }
       if (cur) cls += ' cur';
       return `<button class="${cls}" data-page="${pg}" ${r && !r.error ? '' : 'disabled'}${r && r.only ? ` title="${esc(r.error)}"` : ''}><b>${plab(pg)}</b><span>${label}</span></button>`;
@@ -1973,7 +1997,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       showWarn('変更箇所がとても多く検出されました。位置合わせがうまくいっていない可能性があります。図面の種類や「ズレの許容幅」を見直してください。');
     renderList(r);
     $('overlay').innerHTML = r.regions.map((g, i) =>
-      `<div class="ob" data-i="${i}" style="left:${g.x / r.dw * 100}%;top:${g.y / r.dh * 100}%;width:${g.w / r.dw * 100}%;height:${g.h / r.dh * 100}%"><span>${i + 1}</span></div>`).join('');
+      `<div class="ob${g.ok ? ' ok' : ''}" data-i="${i}" style="left:${g.x / r.dw * 100}%;top:${g.y / r.dh * 100}%;width:${g.w / r.dw * 100}%;height:${g.h / r.dh * 100}%"><span>${i + 1}</span></div>`).join('');
     $('result').classList.add('on');
     $('prevPage').disabled = stepPage(-1) < 1;
     $('nextPage').disabled = stepPage(1) > state.pageCount;
@@ -1993,24 +2017,78 @@ function findRegions(removed, added, w, h, p, recolor) {
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function renderList(r) {
     const el = $('list');
+    renderCkProg(r);
     if (!r.regions.length) { el.innerHTML = '<div class="empty">差分は見つかりませんでした。</div>'; return; }
     const mm = (v) => (v * MM / r.D).toFixed(0);
-    el.innerHTML = `<table><thead><tr><th>No</th><th>種別</th><th>位置 (x, y)</th><th>大きさ</th></tr></thead><tbody>${
+    el.innerHTML = `<table><thead><tr><th class="ckc" title="確認済み">✓</th><th>No</th><th>種別</th><th>位置 (x, y)</th><th>大きさ</th></tr></thead><tbody>${
       r.regions.map((g, i) => {
         // まとまりの見出し（例：まとまり A　左端から 540〜680 mm・5 件）
         let head = '';
         if (g.group && (i === 0 || r.regions[i - 1].group !== g.group)) {
           const gs = r.regions.filter((x) => x.group === g.group);
           const x0 = Math.min(...gs.map((x) => x.x)), x1 = Math.max(...gs.map((x) => x.x + x.w));
-          head = `<tr class="grow"><td colspan="4">まとまり ${g.group}　<span>左端から ${mm(x0)}〜${mm(x1)} mm・${gs.length} 件</span></td></tr>`;
+          head = `<tr class="grow"><td colspan="5">まとまり ${g.group}　<span>左端から ${mm(x0)}〜${mm(x1)} mm・${gs.length} 件</span></td></tr>`;
         }
         const [c, t] = kindOf(g);
         const mv = g.move ? `<br><button class="mvlink" data-goto="${g.move.other.page}:${g.move.other.idx}">${g.move.role === 'from' ? `移動先（新版 ${PN(g.move.other.page)} ページ）を見る` : `移動元（旧版 ${PO(g.move.other.page)} ページ）を見る`} →</button>` : '';
-        const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(notesOf(g, i).slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
-        return `${head}<tr data-i="${i}"><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
+        const memo = g.memo ? `<span class="memo">メモ：${esc(g.memo)}</span>` : '';
+        const note = g.notes.length || memo ? `<tr data-i="${i}" class="noterow${g.ok ? ' okrow' : ''}"><td class="ckc"></td><td></td><td colspan="3" class="note">${memo}${esc(notesOf(g, i).slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
+        return `${head}<tr data-i="${i}"${g.ok ? ' class="okrow"' : ''}><td class="ckc"><input type="checkbox" class="ck" data-ck="${i}"${g.ok ? ' checked' : ''} title="確認済みにする" aria-label="変更箇所 ${i + 1} を確認済みにする"></td><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
       }).join('')}</tbody></table>`;
   }
+  // ---------- 確認済みチェックとメモ ----------
+  // チェックを 1 つでも付けたら、レポートにも【確認済】【未確認】を付ける
+  const reviewUsed = () => [...(state.results || new Map()).values()].some((r) => (r.regions || []).some((g) => g.ok || g.memo));
+  const ckTag = (g) => (reviewUsed() ? (g.ok ? '【確認済】' : '【未確認】') : '');
+  function renderCkProg(r) {
+    const n = r.regions.length, c = r.regions.filter((g) => g.ok).length;
+    const all = [...(state.results || new Map()).values()].filter((x) => !x.error);
+    const N = all.reduce((a, x) => a + x.regions.length, 0), C = all.reduce((a, x) => a + x.regions.filter((g) => g.ok).length, 0);
+    $('ckProg').innerHTML = n ? `確認済み <b>${c}</b> / ${n} 件${all.length > 1 ? `（全ページ ${C} / ${N} 件）` : ''}${c === n ? '　✓ このページはすべて確認しました' : ''}` : '';
+  }
+  // 1 か所の確認状態が変わったときに、一覧・枠・ページ一覧を更新して保存する
+  function setReview(i, ok, memo) {
+    const r = state.result, g = r && r.regions[i]; if (!g) return;
+    if (ok !== undefined) g.ok = ok;
+    if (memo !== undefined) g.memo = memo.trim();
+    const scroll = $('list').scrollTop;
+    renderList(r); $('list').scrollTop = scroll;
+    if (state.detailIdx >= 0) for (const x of $('list').querySelectorAll(`tr[data-i="${state.detailIdx}"]`)) x.classList.add('sel');
+    for (const x of document.querySelectorAll(`.ob[data-i="${i}"]`)) x.classList.toggle('ok', !!g.ok);
+    if (i === state.detailIdx) { $('dOk').checked = !!g.ok; if (memo === undefined) $('dMemo').value = g.memo || ''; }
+    renderPagesBar(); saveReviewSoon();
+  }
+  let reviewTimer = 0;
+  function saveReviewSoon() { clearTimeout(reviewTimer); reviewTimer = setTimeout(() => saveReview().catch((e) => console.error(e)), 800); }
+  // 確認状態は履歴の目録（小さい方）に書く。図面データは書き直さない
+  async function saveReview() {
+    if (!state.histId || !state.results) return;
+    const review = {};
+    for (const r of state.results.values()) (r.regions || []).forEach((g, i) => { if (g.ok || g.memo) review[`${r.page}:${i}`] = [g.ok ? 1 : 0, g.memo || '']; });
+    const meta = await idb('meta', 'readonly', (st) => st.get(state.histId)); if (!meta) return;
+    meta.review = review;
+    meta.checked = Object.values(review).filter((v) => v[0]).length;
+    await idb('meta', 'readwrite', (st) => st.put(meta));
+    renderHistory();
+  }
+  function applyReview(review) {
+    if (!review) return;
+    for (const r of state.results.values()) (r.regions || []).forEach((g, i) => {
+      const v = review[`${r.page}:${i}`]; g.ok = !!(v && v[0]); g.memo = (v && v[1]) || '';
+    });
+  }
+  $('list').addEventListener('change', (e) => {
+    const ck = e.target.closest('input[data-ck]'); if (!ck) return;
+    setReview(+ck.dataset.ck, ck.checked);
+  });
+  $('dOk').addEventListener('change', () => { if (state.detailIdx >= 0) setReview(state.detailIdx, $('dOk').checked); });
+  $('dMemo').addEventListener('input', () => {
+    if (state.detailIdx < 0) return;
+    const g = state.result.regions[state.detailIdx]; g.memo = $('dMemo').value.trim(); saveReviewSoon();
+  });
+  $('dMemo').addEventListener('change', () => { if (state.detailIdx >= 0) setReview(state.detailIdx, undefined, $('dMemo').value); });
   $('list').addEventListener('click', async (e) => {
+    if (e.target.closest('.ckc')) return;   // チェック欄のクリックでは拡大図を開かない
     const go = e.target.closest('[data-goto]');
     if (go) {   // 移動先・移動元のページへ
       const [pg, idx] = go.dataset.goto.split(':').map(Number);
@@ -2101,6 +2179,7 @@ function findRegions(removed, added, w, h, p, recolor) {
         ob.style.cssText = `left:${(gx0 - x0) / (x1 - x0) * 100}%;top:${g.y / r.dh * 100}%;width:${(gx1 - gx0) / (x1 - x0) * 100}%;height:${g.h / r.dh * 100}%`;
         ob.innerHTML = `<span>${gi + 1}</span>`;
         if (gi === state.detailIdx) ob.classList.add('sel');
+        if (g.ok) ob.classList.add('ok');
         sbox.appendChild(ob);
       });
       sbox.addEventListener('click', (e) => {
@@ -2244,7 +2323,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     r.regions.forEach((g, i) => {
       const x = (g.x * k - v.cx) * v.z + W / 2, y = (g.y * k - v.cy) * v.z + H / 2, w = g.w * k * v.z, h = g.h * k * v.z;
       if (x + w < -20 || y + h < -20 || x > W + 20 || y > H + 20) return;
-      html += `<div class="ob${i === state.detailIdx ? ' sel' : ''}" data-i="${i}" style="left:${x - 3}px;top:${y - 3}px;width:${w + 6}px;height:${h + 6}px"><span>${i + 1}</span></div>`;
+      html += `<div class="ob${i === state.detailIdx ? ' sel' : ''}${g.ok ? ' ok' : ''}" data-i="${i}" style="left:${x - 3}px;top:${y - 3}px;width:${w + 6}px;height:${h + 6}px"><span>${i + 1}</span></div>`;
       // 小枠は、一覧で選んだ変更箇所だけに、文字が読める程度に拡大しているときだけ描く（図を隠さないように）
       if (v.z >= 1 && i === state.detailIdx) html += markBoxes(g, i, p.key, (px, py) => [(px - v.cx) * v.z + W / 2, (py - v.cy) * v.z + H / 2]);
     });
@@ -2613,6 +2692,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       ? `変更箇所 ${i + 1}　ブロックの移動　旧版 ${PO(mv.a.r.page)} ページ → 新版 ${PN(mv.b.r.page)} ページ（類似度 ${Math.round(mv.score * 100)}%）`
       : `変更箇所 ${i + 1}　${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${mm(g.w)}×${mm(g.h)} mm`;
     $('dNote').textContent = g.notes.length ? `内容: ${notesOf(g, state.detailIdx).join(' / ')}` : '';
+    $('dOk').checked = !!g.ok; $('dMemo').value = g.memo || '';
     $('detail').classList.add('on');
     $('dPrev').disabled = i <= 0; $('dNext').disabled = i >= r.regions.length - 1;
     const dc = $('dCanvas'); dc.width = 1; dc.height = 1;
@@ -2710,14 +2790,14 @@ function findRegions(removed, added, w, h, p, recolor) {
   $('dlCsv').onclick = () => {
     // 比較したすべてのページの変更箇所を 1 つの CSV にまとめる
     const q = (x) => `"${String(x).replace(/"/g, '""')}"`;
-    const rows = [[pairsId() ? 'ページ' : 'ページ（旧→新）', 'まとまり', 'No', '種別', 'x_mm', 'y_mm', '幅_mm', '高さ_mm', '内容（文字・注記の変更）']];
+    const rows = [[pairsId() ? 'ページ' : 'ページ（旧→新）', 'まとまり', 'No', '種別', 'x_mm', 'y_mm', '幅_mm', '高さ_mm', '内容（文字・注記の変更）', '確認', 'メモ']];
     const all = [...state.results.values()].sort((x, y) => x.page - y.page);
     for (const r of all) {
       if (r.only) { rows.push([q(plab(r.page)), '', '', r.only === 'new' ? 'ページ追加' : 'ページ削除', '', '', '', '', q(r.error)]); continue; }
       if (r.error) { rows.push([q(plab(r.page)), '', '', 'エラー', '', '', '', '', q(r.error)]); continue; }
       if (!r.regions.length && all.length > 1) { rows.push([q(plab(r.page)), '', '', '変更なし', '', '', '', '', '']); continue; }
       const mm = (v) => (v * MM / r.D).toFixed(1);
-      r.regions.forEach((g, i) => rows.push([q(plab(r.page)), g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(notesOf(g, i).join(' / '))]));
+      r.regions.forEach((g, i) => rows.push([q(plab(r.page)), g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(notesOf(g, i).join(' / ')), g.ok ? '確認済み' : '', q(g.memo || '')]));
     }
     const name = all.length > 1 ? `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_全ページ` : baseName();
     download(new Blob(['\ufeff' + rows.map((x) => x.join(',')).join('\r\n')], { type: 'text/csv' }), `${name}.csv`);
@@ -2852,7 +2932,8 @@ function findRegions(removed, added, w, h, p, recolor) {
     const mv = g.move && g.move.pair, [, kt] = kindOf(g), mmv = (v) => (v * MM / r.D).toFixed(1);
     const title = mv ? `${pname(r.page)}　変更箇所 ${i + 1}　ブロックの移動　旧版 ${PO(mv.a.r.page)} ページ → 新版 ${PN(mv.b.r.page)} ページ（類似度 ${Math.round(mv.score * 100)}%）`
       : `${pname(r.page)}　変更箇所 ${i + 1}　${kt}　位置 x=${mmv(g.x)}, y=${mmv(g.y)} mm　大きさ ${mmv(g.w)}×${mmv(g.h)} mm`;
-    const lines = [{ text: title, size: 12, bold: true }];
+    const lines = [{ text: `${ckTag(g)}${title}`, size: 12, bold: true }];
+    if (g.memo) lines.push({ text: `メモ：${g.memo}`, size: 9, color: '#1a6b3c' });
     if (g.notes.length) lines.push({ text: `内容：${g.notes.slice(0, 8).join(' / ')}${g.notes.length > 8 ? ' ほか' : ''}`, size: 8.5, color: '#9a4a00' });
     let top = H - 20 - drawImg(page, await textPng(out, lines, W - 56), 28, H - 20) - 6;
     // 比べる範囲と、旧版・新版それぞれのページ・重ね方
@@ -2919,7 +3000,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       const mm = (v) => (v * MM / r.D).toFixed(0);
       for (let i = 0; i < r.regions.length; i++) {
         const g = r.regions[i], [, kt] = kindOf(g);
-        await put([{ text: `${g.group ? `[${g.group}] ` : ''}${i + 1}．${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)} mm${g.notes.length ? `　${g.notes.slice(0, 4).join(' / ')}` : ''}`, size: 9 }]);
+        await put([{ text: `${ckTag(g)}${g.group ? `[${g.group}] ` : ''}${i + 1}．${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)} mm${g.notes.length ? `　${g.notes.slice(0, 4).join(' / ')}` : ''}${g.memo ? `　メモ：${g.memo}` : ''}`, size: 9 }]);
       }
     }
   }
@@ -2998,6 +3079,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const all = [...state.results.values()].filter((r) => !r.error);
     if (!all.length || !state.oldBytes || !state.neuBytes) return;
     const id = Date.now();
+    state.histId = id;
     const meta = { id, savedAt: new Date().toLocaleString('ja-JP'), oldName: state.oldName, newName: state.newName,
       pages: state.runPages.length, total: all.reduce((a, r) => a + r.regions.length, 0) };
     // 画面用の一時データ（キャンバス・展開済みの配列）は保存しない。保存は put を呼んだ時点で複製されるので、その間だけ外す
@@ -3019,6 +3101,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     try {
       await p;
       await idb('meta', 'readwrite', (st) => st.put(meta));
+      await saveReview();   // 比較中に付けたチェックも残す
       // 古いものから消す
       const metas = (await idb('meta', 'readonly', (st) => st.getAll())).sort((a, b) => b.id - a.id);
       for (const m of metas.slice(HIST_MAX)) await deleteHistory(m.id, true);
@@ -3043,7 +3126,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       <button class="ghost hdelall" data-hdelall="1">すべて削除</button></div>
       <table class="htab"><tbody>${metas.map((m) => `<tr><td class="num">${esc(m.savedAt)}</td>
         <td><span style="color:var(--removed)">旧</span> ${esc(m.oldName)}<br><span style="color:var(--added)">新</span> ${esc(m.newName)}</td>
-        <td class="num">${m.pages} ページ・${m.total} 件</td>
+        <td class="num">${m.pages} ページ・${m.total} 件${m.total ? `<br><small>確認済み ${m.checked || 0} / ${m.total}</small>` : ''}</td>
         <td><button class="ghost" data-hopen="${m.id}">開く</button> <button class="ghost" data-hdel="${m.id}">削除</button></td></tr>`).join('')}</tbody></table>
       <div class="muted" id="histMsg"></div>`;
   }
@@ -3074,6 +3157,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       state.info = null; state.infoPage = 0;
       await refreshPages(data.pairs || Array.from({ length: Math.min(state.old.numPages, state.neu.numPages) }, (_, i) => ({ o: i + 1, n: i + 1 })));
       state.results = new Map(data.results.map((r) => [r.page, r]));
+      state.histId = id; applyReview(meta.review);
       state.runPages = data.runPages; state.result = null; state.userPicked = false;
       pdfMsg('');
       const first = data.results.find((r) => !r.error && r.regions.length) || data.results.find((r) => !r.error);
