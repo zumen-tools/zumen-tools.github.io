@@ -225,6 +225,8 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); color: var(--ac
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: top; }
 th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
+tr.grow td { background: var(--surface-2); font-weight: 700; font-size: 12px; padding: 4px 8px; }
+tr.grow td span { font-weight: 400; color: var(--muted); }
 td.note { white-space: normal; color: var(--note); font-size: 12px; padding-top: 0; }
 tbody tr { cursor: pointer; }
 tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
@@ -259,7 +261,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.9（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.0（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -1129,6 +1131,39 @@ function findRegions(removed, added, w, h, p, recolor) {
     return regions;
   }
 
+  // ---------- 変更箇所の番号の振り方 ----------
+  // 近い変更箇所（間隔 40mm 以内）を「まとまり」にし、まとまりの順に番号を振る。
+  // 横長の図面は左から右へ、それ以外は上から下（同じ高さなら左から）へ並べるので、番号が図面のあちこちに飛ばない
+  function orderRegions(regions, dw, dh, D) {
+    const n = regions.length; if (!n) return regions;
+    const gap = 40 / MM * D;   // 40mm を表示用画素に
+    const parent = regions.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const dist = (a, b) => Math.hypot(Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w)), Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h)));
+    const idx = regions.map((_, i) => i).sort((i, j) => regions[i].x - regions[j].x);
+    for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) {
+      const A = regions[idx[a]], B = regions[idx[b]];
+      if (B.x - (A.x + A.w) > gap) break;   // x 順に並べてあるので、離れたら先は見ない
+      if (dist(A, B) <= gap) parent[find(idx[a])] = find(idx[b]);
+    }
+    const groups = new Map();
+    regions.forEach((g, i) => { const k = find(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(g); });
+    const wide = dw > dh * 1.5;
+    const box = (gs) => ({ x0: Math.min(...gs.map((g) => g.x)), y0: Math.min(...gs.map((g) => g.y)), x1: Math.max(...gs.map((g) => g.x + g.w)), y1: Math.max(...gs.map((g) => g.y + g.h)) });
+    const band = Math.max(1, dh / 6);
+    const list = [...groups.values()].map((gs) => ({ gs, b: box(gs) }));
+    list.sort((p, q) => wide ? p.b.x0 - q.b.x0 || p.b.y0 - q.b.y0
+      : Math.floor(p.b.y0 / band) - Math.floor(q.b.y0 / band) || p.b.x0 - q.b.x0);
+    const row = Math.max(1, 10 / MM * D);   // まとまりの中は 10mm の行ごとに左から
+    const label = (i) => (i < 26 ? String.fromCharCode(65 + i) : String.fromCharCode(65 + Math.floor(i / 26) - 1) + String.fromCharCode(65 + i % 26));
+    const out = [];
+    list.forEach((grp, gi) => {
+      grp.gs.sort((p, q) => Math.floor(p.y / row) - Math.floor(q.y / row) || p.x - q.x);
+      for (const g of grp.gs) { g.group = label(gi); out.push(g); }
+    });
+    return out;
+  }
+
   // ---------- 実行 ----------
   // 1 ページ分を比較して結果を返す（表示はしない）。prog(メッセージ, 0〜100) で進み具合を知らせる
   async function computePage(pageNo, prog) {
@@ -1224,8 +1259,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     if (io.annots.length || inew.annots.length) {
       regions = mergeText(regions, annotDiff(io.annots, inew.annots, scaleT(T, 1 / S)), D, pad, dw, dh);
     }
-    const band = Math.max(1, Math.floor(dh / 40));
-    regions.sort((a, b) => (Math.floor(a.y / band) - Math.floor(b.y / band)) || (a.x - b.x));
+    regions = orderRegions(regions, dw, dh, D);
 
     return { page: pageNo, dpi, D, k, S, W, H, dw, dh, wPt: io.wPt, hPt: io.hPt, annotsOld: io.annots, annotsNew: inew.annots,
       itemsOld: io.items, itemsNew: inew.items, Tpt: T.identity ? null : scaleT(T, 1 / S),
@@ -1415,10 +1449,17 @@ function findRegions(removed, added, w, h, p, recolor) {
     const mm = (v) => (v * MM / r.D).toFixed(0);
     el.innerHTML = `<table><thead><tr><th>No</th><th>種別</th><th>位置 (x, y)</th><th>大きさ</th></tr></thead><tbody>${
       r.regions.map((g, i) => {
+        // まとまりの見出し（例：まとまり A　左端から 540〜680 mm・5 件）
+        let head = '';
+        if (g.group && (i === 0 || r.regions[i - 1].group !== g.group)) {
+          const gs = r.regions.filter((x) => x.group === g.group);
+          const x0 = Math.min(...gs.map((x) => x.x)), x1 = Math.max(...gs.map((x) => x.x + x.w));
+          head = `<tr class="grow"><td colspan="4">まとまり ${g.group}　<span>左端から ${mm(x0)}〜${mm(x1)} mm・${gs.length} 件</span></td></tr>`;
+        }
         const [c, t] = kindOf(g);
         const mv = g.move ? `<br><button class="mvlink" data-goto="${g.move.other.page}:${g.move.other.idx}">${g.move.role === 'from' ? `移動先（新版 ${g.move.other.page} ページ）を見る` : `移動元（旧版 ${g.move.other.page} ページ）を見る`} →</button>` : '';
         const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(g.notes.slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
-        return `<tr data-i="${i}"><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
+        return `${head}<tr data-i="${i}"><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
       }).join('')}</tbody></table>`;
   }
   $('list').addEventListener('click', async (e) => {
@@ -2065,13 +2106,13 @@ function findRegions(removed, added, w, h, p, recolor) {
   $('dlCsv').onclick = () => {
     // 比較したすべてのページの変更箇所を 1 つの CSV にまとめる
     const q = (x) => `"${String(x).replace(/"/g, '""')}"`;
-    const rows = [['ページ', 'No', '種別', 'x_mm', 'y_mm', '幅_mm', '高さ_mm', '内容（文字・注記の変更）']];
+    const rows = [['ページ', 'まとまり', 'No', '種別', 'x_mm', 'y_mm', '幅_mm', '高さ_mm', '内容（文字・注記の変更）']];
     const all = [...state.results.values()].sort((x, y) => x.page - y.page);
     for (const r of all) {
-      if (r.error) { rows.push([r.page, '', 'エラー', '', '', '', '', q(r.error)]); continue; }
-      if (!r.regions.length && all.length > 1) { rows.push([r.page, '', '変更なし', '', '', '', '', '']); continue; }
+      if (r.error) { rows.push([r.page, '', '', 'エラー', '', '', '', '', q(r.error)]); continue; }
+      if (!r.regions.length && all.length > 1) { rows.push([r.page, '', '', '変更なし', '', '', '', '', '']); continue; }
       const mm = (v) => (v * MM / r.D).toFixed(1);
-      r.regions.forEach((g, i) => rows.push([r.page, i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(g.notes.join(' / '))]));
+      r.regions.forEach((g, i) => rows.push([r.page, g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(g.notes.join(' / '))]));
     }
     const name = all.length > 1 ? `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_全ページ` : baseName();
     download(new Blob(['\ufeff' + rows.map((x) => x.join(',')).join('\r\n')], { type: 'text/csv' }), `${name}.csv`);
@@ -2272,7 +2313,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       const mm = (v) => (v * MM / r.D).toFixed(0);
       for (let i = 0; i < r.regions.length; i++) {
         const g = r.regions[i], [, kt] = kindOf(g);
-        await put([{ text: `${i + 1}．${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)} mm${g.notes.length ? `　${g.notes.slice(0, 4).join(' / ')}` : ''}`, size: 9 }]);
+        await put([{ text: `${g.group ? `[${g.group}] ` : ''}${i + 1}．${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)} mm${g.notes.length ? `　${g.notes.slice(0, 4).join(' / ')}` : ''}`, size: 9 }]);
       }
     }
   }
