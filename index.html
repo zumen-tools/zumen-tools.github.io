@@ -178,6 +178,11 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); color: var(--ac
 .overlay { position: absolute; inset: 0; pointer-events: none; }
 .overlay .ob { pointer-events: auto; cursor: pointer; }
 .ob { position: absolute; border: 2px solid var(--box); border-radius: 2px; min-width: 8px; min-height: 8px; }
+.mk { position: absolute; border: 2px solid; border-radius: 2px; pointer-events: none; }
+.mk.mo { border-color: #e60000; background: rgba(230,0,0,.08); }
+.mk.mn { border-color: #005ae6; background: rgba(0,90,230,.08); }
+.mk span { position: absolute; left: -2px; bottom: 100%; font-size: 11px; line-height: 1; padding: 2px 3px; color: #fff; border-radius: 2px 2px 0 0; white-space: nowrap; }
+.mk.mo span { background: #e60000; } .mk.mn span { background: #005ae6; }
 .ob span {
   position: absolute; left: -2px; bottom: 100%; background: var(--box); color: #fff;
   font-size: 11px; font-weight: 700; line-height: 1; padding: 2px 4px; border-radius: 3px 3px 0 0;
@@ -261,7 +266,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.2（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.3（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -1136,10 +1141,11 @@ function findRegions(removed, added, w, h, p, recolor) {
       if (best >= 0) {
         taken[best] = 1; const a = added[best];
         out.push({ x0: Math.min(r.x0, a.x0), y0: Math.min(r.y0, a.y0), x1: Math.max(r.x1, a.x1), y1: Math.max(r.y1, a.y1), bits: 3,
+          ro: [r.x0, r.y0, r.x1, r.y1], rn: [a.x0, a.y0, a.x1, a.y1],
           desc: a.text === r.text ? `位置変更「${r.text}」` : `「${r.text}」→「${a.text}」` });
-      } else out.push({ ...r, bits: 1, desc: `文字削除「${r.text}」` });
+      } else out.push({ ...r, bits: 1, ro: [r.x0, r.y0, r.x1, r.y1], desc: `文字削除「${r.text}」` });
     }
-    added.forEach((a, j) => { if (!taken[j]) out.push({ ...a, bits: 2, desc: `文字追加「${a.text}」` }); });
+    added.forEach((a, j) => { if (!taken[j]) out.push({ ...a, bits: 2, rn: [a.x0, a.y0, a.x1, a.y1], desc: `文字追加「${a.text}」` }); });
     return out;
   }
   const ANNOT_NAMES = { Ink: '手書き', Square: '四角形', Circle: '円', Line: '線', PolyLine: '折れ線', Polygon: '多角形',
@@ -1178,6 +1184,8 @@ function findRegions(removed, added, w, h, p, recolor) {
       if (ch.bits & 1) hit.removed++;
       if (ch.bits & 2) hit.added++;
       if (!hit.notes.includes(ch.desc)) hit.notes.push(ch.desc);
+      // 文字の変更は、どの文字が変わったかを個別の小さい枠で示せるよう位置を残す（pt・旧版の座標）
+      if (ch.ro || ch.rn) (hit.marks || (hit.marks = [])).push({ o: ch.ro || null, n: ch.rn || null, d: ch.desc });
     }
     return regions;
   }
@@ -1518,7 +1526,7 @@ function findRegions(removed, added, w, h, p, recolor) {
         }
         const [c, t] = kindOf(g);
         const mv = g.move ? `<br><button class="mvlink" data-goto="${g.move.other.page}:${g.move.other.idx}">${g.move.role === 'from' ? `移動先（新版 ${g.move.other.page} ページ）を見る` : `移動元（旧版 ${g.move.other.page} ページ）を見る`} →</button>` : '';
-        const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(g.notes.slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
+        const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(notesOf(g, i).slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
         return `${head}<tr data-i="${i}"><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
       }).join('')}</tbody></table>`;
   }
@@ -1730,6 +1738,26 @@ function findRegions(removed, added, w, h, p, recolor) {
     if (state.mode === 'sbs' || state.mode === 'free') for (const p of panes) drawPaneAnnots(p);
     drawDetail();
   });
+  // 内容の一覧。1 つの枠に文字の変更が 2 つ以上あるときは「2-1」のように小枠の番号を付ける
+  function notesOf(g, i) {
+    const mk = g.marks && g.marks.length > 1 ? g.marks : null;
+    return g.notes.map((t) => { const j = mk ? mk.findIndex((m) => m.d === t) : -1; return j >= 0 ? `${i + 1}-${j + 1} ${t}` : t; });
+  }
+  // 文字の変更の小枠。旧版の画面には旧版の文字、新版の画面には新版の文字の位置に描く
+  function markBoxes(g, i, key, f) {
+    if (!g.marks || !g.marks.length) return '';
+    const multi = g.marks.length > 1;
+    let html = '';
+    g.marks.forEach((m, j) => {
+      const rects = key === 'old' ? [[m.o, 'mo']] : key === 'neu' ? [[m.n, 'mn']] : [[m.o, 'mo'], [m.n, 'mn']];
+      for (const [q, c] of rects) {
+        if (!q) continue;
+        const [x0, y0] = f(q[0], q[1]), [x1, y1] = f(q[2], q[3]);
+        html += `<div class="mk ${c}" style="left:${x0 - 2}px;top:${y0 - 2}px;width:${x1 - x0 + 4}px;height:${y1 - y0 + 4}px">${multi ? `<span>${i + 1}-${j + 1}</span>` : ''}</div>`;
+      }
+    });
+    return html;
+  }
   function drawPaneBoxes(p) {
     const r = state.result, v = state.sv, W = p.el.clientWidth, H = p.el.clientHeight, k = 72 / r.D;
     let html = '';
@@ -1737,6 +1765,8 @@ function findRegions(removed, added, w, h, p, recolor) {
       const x = (g.x * k - v.cx) * v.z + W / 2, y = (g.y * k - v.cy) * v.z + H / 2, w = g.w * k * v.z, h = g.h * k * v.z;
       if (x + w < -20 || y + h < -20 || x > W + 20 || y > H + 20) return;
       html += `<div class="ob${i === state.detailIdx ? ' sel' : ''}" data-i="${i}" style="left:${x - 3}px;top:${y - 3}px;width:${w + 6}px;height:${h + 6}px"><span>${i + 1}</span></div>`;
+      // 小枠は文字が読める程度に拡大しているときだけ描く
+      if (v.z >= 1) html += markBoxes(g, i, p.key, (px, py) => [(px - v.cx) * v.z + W / 2, (py - v.cy) * v.z + H / 2]);
     });
     p.boxes.innerHTML = html;
   }
@@ -2068,7 +2098,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     $('dTitle').textContent = mv
       ? `変更箇所 ${i + 1}　ブロックの移動　旧版 ${mv.a.r.page} ページ → 新版 ${mv.b.r.page} ページ（類似度 ${Math.round(mv.score * 100)}%）`
       : `変更箇所 ${i + 1}　${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${mm(g.w)}×${mm(g.h)} mm`;
-    $('dNote').textContent = g.notes.length ? `内容: ${g.notes.join(' / ')}` : '';
+    $('dNote').textContent = g.notes.length ? `内容: ${notesOf(g, state.detailIdx).join(' / ')}` : '';
     $('detail').classList.add('on');
     $('dPrev').disabled = i <= 0; $('dNext').disabled = i >= r.regions.length - 1;
     const dc = $('dCanvas'); dc.width = 1; dc.height = 1;
@@ -2172,7 +2202,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       if (r.error) { rows.push([r.page, '', '', 'エラー', '', '', '', '', q(r.error)]); continue; }
       if (!r.regions.length && all.length > 1) { rows.push([r.page, '', '', '変更なし', '', '', '', '', '']); continue; }
       const mm = (v) => (v * MM / r.D).toFixed(1);
-      r.regions.forEach((g, i) => rows.push([r.page, g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(g.notes.join(' / '))]));
+      r.regions.forEach((g, i) => rows.push([r.page, g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(notesOf(g, i).join(' / '))]));
     }
     const name = all.length > 1 ? `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_全ページ` : baseName();
     download(new Blob(['\ufeff' + rows.map((x) => x.join(',')).join('\r\n')], { type: 'text/csv' }), `${name}.csv`);
