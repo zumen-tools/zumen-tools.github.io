@@ -266,7 +266,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.3（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.4（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -588,23 +588,68 @@ function diffMasks(oldG, newG, w, h, p, oldC, newC) {
 // 線の色だけの変更：旧版・新版の両方に線がある点で、色の分類（黒・赤・黄橙・緑・水色・青・紫）が違うもの。
 // 少しのズレで隣の別の色の線を拾わないよう、許容幅の中に同じ色の線があれば「変わっていない」とみなす
 function colorDiff(om, nm, co, cn, w, h, tol, minArea) {
+  // 色の変更とみなすのは、旧版の色が新版の近くに無く、かつ新版の色が旧版の近くにも無い点だけ。
+  // 線と文字が重なる所は、描く順番が変わるだけで重なった点の色が入れ替わる（赤い文字の上に黒い線など）。
+  // その場合は周りに両方の色が残っているので、ここで除く
+  const R = 2 * tol + 1;
+  const near = (cls, x, y, c) => {
+    for (let dy = -R; dy <= R; dy++) {
+      const yy = y + dy; if (yy < 0 || yy >= h) continue;
+      for (let dx = -R; dx <= R; dx++) {
+        const xx = x + dx; if (xx < 0 || xx >= w) continue;
+        if (cls[yy * w + xx] === c) return true;
+      }
+    }
+    return false;
+  };
   const out = new Uint8Array(w * h);
   for (let i = 0; i < om.length; i++) {
     if (!(om[i] && nm[i])) continue;
     const a = co[i], b = cn[i];
     if (!a || !b || a === b) continue;
     const x = i % w, y = (i - x) / w;
-    let same = false;
-    for (let dy = -tol; dy <= tol && !same; dy++) {
-      const yy = y + dy; if (yy < 0 || yy >= h) continue;
-      for (let dx = -tol; dx <= tol; dx++) {
-        const xx = x + dx; if (xx < 0 || xx >= w) continue;
-        if (cn[yy * w + xx] === a) { same = true; break; }
+    if (near(cn, x, y, a) || near(co, x, y, b)) continue;
+    out[i] = 1;
+  }
+  return dropSwaps(removeSmall(out, w, h, Math.max(4, minArea)), co, cn, w, h, 3 * tol + 1);
+}
+// まとまりごとの確認：まとまりのすぐ周りに、旧版の色の線・文字が新版でもそのまま残っているなら、
+// 要素の色が変わったのではなく、重なりの描く順番が変わっただけとみなして除く
+function dropSwaps(m, co, cn, w, h, R) {
+  const seen = new Uint8Array(w * h), stamp = new Int32Array(w * h), stack = [];
+  let id = 0;
+  for (let s0 = 0; s0 < m.length; s0++) {
+    if (!m[s0] || seen[s0]) continue;
+    id++;
+    const comp = [], cnt = new Map();
+    stack.push(s0); seen[s0] = 1;
+    while (stack.length) {
+      const i = stack.pop(); comp.push(i);
+      const k = co[i] * 16 + cn[i]; cnt.set(k, (cnt.get(k) || 0) + 1);
+      const x = i % w, y = (i - x) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx; if (m[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
       }
     }
-    if (!same) out[i] = 1;
+    let best = 0, bk = 0; for (const [k, v] of cnt) if (v > best) { best = v; bk = k; }
+    const a = bk >> 4;   // 旧版での色
+    let keep = 0;
+    for (const i of comp) {
+      const x = i % w, y = (i - x) / w;
+      for (let dy = -R; dy <= R; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -R; dx <= R; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= w) continue;
+          const j = yy * w + xx;
+          if (stamp[j] === id || m[j]) continue; stamp[j] = id;
+          if (co[j] === a && cn[j] === a) keep++;
+        }
+      }
+    }
+    if (keep > comp.length) for (const i of comp) m[i] = 0;
   }
-  return removeSmall(out, w, h, Math.max(4, minArea));
+  return m;
 }
 function colorize(inkm, removed, added, w, h, emph, gray = 200, recolor = null) {
   const rgba = new Uint8ClampedArray(w * h * 4); rgba.fill(255);
