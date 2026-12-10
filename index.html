@@ -233,6 +233,8 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 .chip.added { background: var(--added); }
 .chip.changed { background: var(--changed); }
 .chip.moved { background: #0a8f6a; }
+.pdfstat { font-size: 13px; color: var(--accent); font-weight: 700; }
+.pdfstat.err { color: var(--err-text); }
 .mvlink { font: inherit; font-size: 12px; margin-top: 4px; padding: 2px 8px; border-radius: 6px; cursor: pointer;
   border: 1px solid #0a8f6a; background: transparent; color: #0a8f6a; font-weight: 700; }
 .num { font-variant-numeric: tabular-nums; }
@@ -249,7 +251,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.6（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.7（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -399,6 +401,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
           <button class="ghost" id="dlPng">全体図を保存 (PNG)</button>
           <button class="ghost" id="dlCsv">変更箇所一覧を保存 (CSV)</button>
           <button class="ghost" id="dlPdf" style="font-weight:700">差分レポートを保存 (PDF・高解像度)</button>
+          <span class="pdfstat" id="pdfStatus"></span>
           <span class="howto" id="viewHint">ドラッグで移動、Ctrl＋ホイールで拡大縮小</span>
         </div>
       </div>
@@ -1212,6 +1215,7 @@ function findRegions(removed, added, w, h, p) {
     state.busy = true; state.cancel = false; $('run').disabled = true;
     hideNotices(); closeDetail();
     state.results = new Map(); state.runPages = pages; state.result = null; state.userPicked = false;
+    pdfMsg(''); state.pdfPending = false;
     $('result').classList.remove('on');
     setNavDisabled(true); renderPagesBar();
     const warns = [];
@@ -1259,6 +1263,7 @@ function findRegions(removed, added, w, h, p) {
       }
       if (!shown) { const first = [...state.results.values()].find((r) => !r.error); if (first) await showPage(first.page); }
       renderPagesBar(); setNavDisabled(false);
+      if (state.pdfPending) { state.pdfPending = false; if (!state.cancel) exportPdf(); else pdfMsg(''); }
     }
   }
   // 比較済みのページを表示する（保存しておいた旗配列から全体図を作り直す）
@@ -2214,14 +2219,22 @@ function findRegions(removed, added, w, h, p) {
       }
     }
   }
+  // 進み具合やエラーは、ボタンのすぐ横にも出す（上の進行表示は画面の外にあることが多い）
+  const pdfMsg = (t, err) => { const e = $('pdfStatus'); e.textContent = t; e.classList.toggle('err', !!err); };
   async function exportPdf() {
-    if (state.busy) { showWarn('比較が終わってから保存してください。'); return; }
+    if (state.pdfMaking) return;
+    if (state.busy) {   // 比較中なら予約して、終わったら自動で作る
+      state.pdfPending = true;
+      pdfMsg('比較が終わったら、自動で PDF を作成して保存します…');
+      return;
+    }
     const all = [...state.results.values()].sort((a, b) => a.page - b.page);
-    if (!all.length) return;
+    if (!all.length) { pdfMsg('先に「比較する」を実行してください。', true); return; }
     const btn = $('dlPdf'); btn.disabled = true;
-    state.busy = true;
+    state.busy = true; state.pdfMaking = true;
+    const prog = (t, pct) => { setProgress(t, pct); pdfMsg(t); };
     try {
-      setProgress('PDF を作成しています…', 1);
+      prog('PDF を作成しています…', 1);
       await loadPdfLib();
       const out = await PDFLib.PDFDocument.create();
       const load = async (b) => { try { return b ? await PDFLib.PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false }) : null; } catch (e) { console.error(e); return null; } };
@@ -2233,22 +2246,26 @@ function findRegions(removed, added, w, h, p) {
       const nDetail = Math.min(300, jobs.reduce((a, r) => a + r.regions.length, 0));
       let done = 0;
       for (const r of jobs) {
-        setProgress(`PDF を作成しています… ${r.page} ページの全体図`, 2 + 96 * done / Math.max(1, nDetail));
+        prog(`PDF を作成しています… ${r.page} ページの全体図`, 2 + 96 * done / Math.max(1, nDetail));
         await overviewPage(ctx, r);
         for (let i = 0; i < r.regions.length && done < 300; i++, done++) {
-          setProgress(`PDF を作成しています… 拡大図 ${done + 1} / ${nDetail}`, 2 + 96 * done / Math.max(1, nDetail));
+          prog(`PDF を作成しています… 拡大図 ${done + 1} / ${nDetail}`, 2 + 96 * done / Math.max(1, nDetail));
           await detailPage(ctx, r, r.regions[i], i);
         }
       }
       if (done >= 300) showWarn('拡大図は先頭の 300 か所までにしました。');
-      setProgress('PDF を保存しています…', 99);
+      prog('PDF を保存しています…', 99);
       const bytes = await out.save();
       const name = `差分レポート_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}.pdf`;
       download(new Blob([bytes], { type: 'application/pdf' }), name);
+      pdfMsg(`保存しました（${name}、${(bytes.length / 1048576).toFixed(1)} MB）。ブラウザのダウンロードを確認してください。`);
     } catch (e) {
-      console.error(e); showErr(`PDF を作れませんでした: ${e.message || e}`);
+      console.error(e);
+      const msg = /memory|allocation|Array buffer|Invalid array length|out of/i.test(String(e && e.message))
+        ? 'メモリが足りませんでした。解像度を下げて比較し直すか、ページを分けてお試しください。' : (e.message || e);
+      pdfMsg(`PDF を作れませんでした：${msg}`, true); showErr(`PDF を作れませんでした: ${msg}`);
     } finally {
-      state.busy = false; btn.disabled = false; $('progress').classList.remove('on');
+      state.busy = false; state.pdfMaking = false; btn.disabled = false; $('progress').classList.remove('on');
     }
   }
   $('dlPdf').onclick = exportPdf;
