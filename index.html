@@ -592,11 +592,12 @@ function colorDiff(om, nm, co, cn, w, h, tol, minArea) {
 }
 function colorize(inkm, removed, added, w, h, emph, gray = 200, recolor = null) {
   const rgba = new Uint8ClampedArray(w * h * 4); rgba.fill(255);
-  const rv = dilate(removed, w, h, emph), av = dilate(added, w, h, emph), cv = recolor ? dilate(recolor, w, h, emph) : null;
+  const rv = dilate(removed, w, h, emph), av = dilate(added, w, h, emph);
   for (let i = 0, j = 0; i < inkm.length; i++, j += 4) {
-    if (cv && cv[i]) { rgba[j] = 200; rgba[j + 1] = 0; rgba[j + 2] = 200; }   // 紫＝色だけの変更
-    else if (av[i]) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
+    if (av[i]) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
     else if (rv[i]) { rgba[j] = 230; rgba[j + 1] = 0; rgba[j + 2] = 0; }
+    // 紫＝色だけの変更。削除・追加を優先し、太らせない（文字が潰れて読めなくならないように）
+    else if (recolor && recolor[i]) { rgba[j] = 200; rgba[j + 1] = 0; rgba[j + 2] = 200; }
     else if (inkm[i]) { rgba[j] = gray; rgba[j + 1] = gray; rgba[j + 2] = gray; }
   }
   return rgba;
@@ -1216,7 +1217,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const flagsView = flags.slice();   // 表示用に残す（ページを切り替えても再計算しないよう、圧縮して保持する）
     const fin = await call({ cmd: 'finish', flags, w: dw, h: dh, p: { cluster: Math.max(4, Math.round(+$('cluster').value * D / 300)), pad, emph: Math.max(1, Math.round(D / 300)) } }, [flags.buffer]);
     let regions = fin.regions;
-    for (const g of regions) if (g.colored) g.notes.push('線の色の変更');
+    for (const g of regions) if (g.colored) g.notes.push('色の変更');
     let textInfo = null;
     if (useText) {
       const changes = textDiff(io.items, inew.items, scaleT(T, 1 / S));
@@ -1291,7 +1292,18 @@ function findRegions(removed, added, w, h, p, recolor) {
       state.busy = false; state.computing = 0;
       $('run').disabled = !(state.old && state.neu);
       $('progress').classList.remove('on');
-      if (warns.length) showWarn(warns.join(' '));
+      if (warns.length) {
+        // 同じ内容の注意はページ番号をまとめて 1 行にする
+        const groups = new Map();
+        for (const w of warns) {
+          const m = /^(\d+) ページ目は(.*)$/.exec(w);
+          const key = m ? m[2] : w;
+          if (!groups.has(key)) groups.set(key, []);
+          if (m) groups.get(key).push(+m[1]);
+        }
+        const span = (ps) => ps.length > 2 && ps[ps.length - 1] - ps[0] === ps.length - 1 ? `${ps[0]}〜${ps[ps.length - 1]}` : ps.join('・');
+        showWarn([...groups].map(([k, ps]) => ps.length ? `${span(ps)} ページ目は${k}` : k).join(' '));
+      }
       const errs = [...state.results.values()].filter((r) => r.error);
       if (errs.length) showErr(errs.map((r) => `${r.page} ページ目: ${r.error}`).join(' / '));
       if (!state.cancel) {
@@ -1366,7 +1378,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const nR = r.regions.filter((g) => !g.move && g.removed && !g.added).length;
     const nA = r.regions.filter((g) => !g.move && g.added && !g.removed).length;
     const nC = r.regions.length - nR - nA - nM - nK;
-    const nT = r.regions.filter((g) => g.notes.some((n) => n !== '線の色の変更')).length;
+    const nT = r.regions.filter((g) => g.notes.some((n) => n !== '色の変更')).length;
     const T = r.T, alignTxt = T.identity ? `ズレなし${r.how}` : `ズレ補正${r.how} ${(T.tx / r.dpi * MM).toFixed(2)}, ${(T.ty / r.dpi * MM).toFixed(2)} mm`;
     $('summary').innerHTML = `
       <div class="stat"><b>${r.regions.length}</b><span>変更箇所（${r.page}/${state.pageCount} ページ）</span></div>
@@ -1374,7 +1386,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       <div class="stat"><b style="color:var(--added)">${nA}</b><span>追加</span></div>
       <div class="stat"><b style="color:var(--changed)">${nC}</b><span>変更（削除＋追加）</span></div>
       ${nM ? `<div class="stat"><b style="color:#0a8f6a">${nM}</b><span>移動（類似内容あり）</span></div>` : ''}
-      ${nK ? `<div class="stat"><b style="color:#c800c8">${nK}</b><span>線の色だけ変更</span></div>` : ''}
+      ${nK ? `<div class="stat"><b style="color:#c800c8">${nK}</b><span>色だけ変更</span></div>` : ''}
       ${nT ? `<div class="stat"><b style="color:var(--note)">${nT}</b><span>文字・注記の変更を含む</span></div>` : ''}
       <div class="stat"><b style="font-size:14px;line-height:1.9">${alignTxt}</b><span>${r.kind === 'cad' ? 'CAD' : 'スキャン'}・${r.dpi} dpi・${(r.ms / 1000).toFixed(1)} 秒</span></div>`;
     if (r.regions.length > 300)
@@ -1479,9 +1491,9 @@ function findRegions(removed, added, w, h, p, recolor) {
           const yy = y + dy, xx = x + dx;
           if (yy >= 0 && yy < ch && xx >= 0 && xx < cw) near |= pf[yy * cw + xx];
         }
-        if (near & 8) { rgba[j] = 200; rgba[j + 1] = 0; rgba[j + 2] = 200; }
-        else if (near & 2) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
+        if (near & 2) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
         else if (near & 4) { rgba[j] = 230; rgba[j + 1] = 0; rgba[j + 2] = 0; }
+        else if (near & 8) { rgba[j] = 200; rgba[j + 1] = 0; rgba[j + 2] = 200; }
         else if (v & 1) { rgba[j] = 135; rgba[j + 1] = 135; rgba[j + 2] = 135; }
       }
       const c = document.createElement('canvas'); c.width = cw; c.height = ch;
