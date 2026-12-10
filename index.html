@@ -155,6 +155,16 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); color: var(--ac
 .pchip.none { color: var(--muted); }
 .pchip.wait { opacity: .55; cursor: default; }
 .pchip.err { border-color: var(--removed); color: var(--removed); }
+.pchip.only { border-style: dashed; color: var(--muted); cursor: default; }
+.pairinfo { font-size: 13px; margin: 8px 0 0; }
+.pairinfo:empty { display: none; }
+.pairinfo .pairsum { color: var(--muted); }
+.pairwarn { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 8px 10px; line-height: 1.7; }
+.linkbtn { font: inherit; font-size: 13px; background: none; border: none; color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0; }
+.pairedit { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.pairedit table { border-collapse: collapse; width: auto; }
+.pairedit td { padding: 2px 6px; }
+.pairedit p { margin: 6px 0; color: var(--muted); }
 .pchip.cur { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .pchip.cur span { color: var(--accent-text); }
 .summary { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
@@ -266,7 +276,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.0（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.1（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -313,6 +323,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
         <select id="page" disabled><option>—</option></select>
       </label>
     </div>
+    <div class="pairinfo" id="pairInfo"></div>
     <div class="kindinfo" id="kindInfo"></div>
     <div class="presets" id="presets">
       <button type="button" class="preset" data-preset="standard" aria-pressed="true">標準<small>まずはこれ</small></button>
@@ -946,7 +957,7 @@ function findRegions(removed, added, w, h, p, recolor) {
   const MARGIN = 32;               // タイルの重なり [px]
   const MM = 25.4;
 
-  const state = { old: null, neu: null, oldName: '', newName: '', pageCount: 0, info: null,
+  const state = { old: null, neu: null, oldName: '', newName: '', pageCount: 0, info: null, pairs: null,
     result: null, zoom: 1, busy: false, cancel: false, detailIdx: -1, dmode: 'diff', dzoom: false, dimgs: null };
 
   // ---------- ファイル選択 ----------
@@ -970,21 +981,190 @@ function findRegions(removed, added, w, h, p, recolor) {
       showErr(`PDFを開けませんでした: ${file.name}`);
     }
   }
-  function refreshPages() {
+  // ---------- ページの対応づけ ----------
+  // 旧版・新版のどのページどうしを比べるか。state.pairs[k-1] = { o: 旧版のページ（0＝なし）, n: 新版のページ（0＝なし） }
+  // 結果やページの切り替えは、この組の番号 k（1〜）で扱う
+  const pairOf = (k) => (state.pairs && state.pairs[k - 1]) || { o: k, n: k };
+  const PO = (k) => pairOf(k).o, PN = (k) => pairOf(k).n;
+  const pairsId = () => !state.pairs || state.pairs.every((p, i) => p.o === i + 1 && p.n === i + 1);
+  function plab(k) {
+    const p = pairOf(k);
+    if (pairsId()) return `${k}`;
+    return !p.n ? `旧${p.o}` : !p.o ? `新${p.n}` : p.o === p.n ? `${p.o}` : `旧${p.o}→新${p.n}`;
+  }
+  const pname = (k) => pairsId() ? `${k} ページ目` : `${plab(k)} ページ`;
+  const firstPaired = () => { const i = (state.pairs || []).findIndex((p) => p.o && p.n); return i < 0 ? 1 : i + 1; };
+  // ページの特徴：文字（空白を除いた文字列）の出現数と、文字が少ないページは縮小画像
+  async function pageSig(doc, no) {
+    const page = await doc.getPage(no), vp = page.getViewport({ scale: 1 });
+    const toks = new Map(); let n = 0;
+    try {
+      const tc = await page.getTextContent();
+      for (const it of tc.items) {
+        const t = (it.str || '').replace(/\s+/g, ''); if (!t) continue;
+        toks.set(t, (toks.get(t) || 0) + 1); n++;
+      }
+    } catch (e) { /* 文字が読めないページは画像で比べる */ }
+    let thumb = null;
+    if (n < 8) {
+      const G = 24, sc = 192 / Math.max(vp.width, vp.height), v2 = page.getViewport({ scale: sc });
+      const cv = document.createElement('canvas'); cv.width = Math.ceil(v2.width); cv.height = Math.ceil(v2.height);
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+      await page.render({ canvasContext: ctx, viewport: v2, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+      const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+      thumb = new Float32Array(G * G);
+      for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) {
+        const o = (y * cv.width + x) * 4;
+        thumb[Math.floor(y * G / cv.height) * G + Math.floor(x * G / cv.width)] += 255 - (d[o] + d[o + 1] + d[o + 2]) / 3;
+      }
+      cv.width = 0;
+    }
+    return { w: vp.width, h: vp.height, toks, n, thumb };
+  }
+  function pageSim(a, b) {
+    const sizeOk = Math.abs(a.w - b.w) <= 0.05 * Math.max(a.w, b.w) && Math.abs(a.h - b.h) <= 0.05 * Math.max(a.h, b.h);
+    let sim = 0;
+    if (a.n >= 8 && b.n >= 8) {
+      let c = 0; for (const [t, x] of a.toks) { const y = b.toks.get(t); if (y) c += Math.min(x, y); }
+      sim = 2 * c / (a.n + b.n);
+    } else if (a.thumb && b.thumb) {
+      const m = (v) => v.reduce((x, y) => x + y, 0) / v.length, ma = m(a.thumb), mb = m(b.thumb);
+      let sab = 0, saa = 0, sbb = 0;
+      for (let i = 0; i < a.thumb.length; i++) { const x = a.thumb[i] - ma, y = b.thumb[i] - mb; sab += x * y; saa += x * x; sbb += y * y; }
+      sim = saa && sbb ? Math.max(0, sab / Math.sqrt(saa * sbb)) : 0;
+    }
+    return sizeOk ? sim : sim * 0.5;
+  }
+  // 似ているページどうしを組み合わせる（似ていないページは「追加」「削除」）。
+  // 類似度の合計が最大になる組み合わせを選ぶので、ページの入れ替えにも対応する。同じくらい似ているときは番号の近い方を選ぶ
+  function alignPages(SO, SN) {
+    const n = SO.length, m = SN.length, TH = 0.5, N = Math.max(n, m);
+    const sim = SO.map((a) => SN.map((b) => pageSim(a, b)));
+    const wt = (i, j) => (i < n && j < m && sim[i][j] >= TH ? sim[i][j] - 0.002 * Math.abs(i - j) : 0);
+    // ハンガリー法（費用 = -重み）
+    const u = new Float64Array(N + 1), v = new Float64Array(N + 1), pj = new Int32Array(N + 1), way = new Int32Array(N + 1);
+    for (let i = 1; i <= N; i++) {
+      pj[0] = i; let j0 = 0;
+      const minv = new Float64Array(N + 1).fill(Infinity), used = new Uint8Array(N + 1);
+      do {
+        used[j0] = 1; const i0 = pj[j0]; let delta = Infinity, j1 = 0;
+        for (let j = 1; j <= N; j++) if (!used[j]) {
+          const cur = -wt(i0 - 1, j - 1) - u[i0] - v[j];
+          if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+          if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+        }
+        for (let j = 0; j <= N; j++) if (used[j]) { u[pj[j]] += delta; v[j] -= delta; } else minv[j] -= delta;
+        j0 = j1;
+      } while (pj[j0] !== 0);
+      do { const j1 = way[j0]; pj[j0] = pj[j1]; j0 = j1; } while (j0);
+    }
+    const map = new Array(n).fill(0);
+    for (let j = 1; j <= N; j++) { const i = pj[j] - 1; if (i < n && j - 1 < m && sim[i][j - 1] >= TH) map[i] = j; }
+    // 対応のついたページの間に、旧版・新版とも同じ数だけ残ったページは、大きく書き換えたページとみなして順に組む
+    let gi = 0, gj = 0;
+    for (let i = 0; i <= n; i++) {
+      if (i < n && !map[i]) continue;
+      const nj = i < n ? map[i] : m + 1;
+      const os = []; for (let x = gi; x < i; x++) if (!map[x]) os.push(x);
+      const usedN = new Set(map.filter(Boolean));
+      const ns = []; for (let y = gj + 1; y < nj; y++) if (!usedN.has(y)) ns.push(y);
+      if (os.length && os.length === ns.length) os.forEach((x, t) => { map[x] = ns[t]; });
+      gi = i + 1; gj = nj;
+    }
+    return map;
+  }
+  // 旧版のページ → 新版のページ（0＝なし）の表から、表示する順の組を作る
+  function buildPairs(map, m) {
+    const used = new Set(map.filter(Boolean)), items = []; let lastN = 0;
+    map.forEach((n, i) => {
+      if (n) { items.push({ o: i + 1, n, key: [n, 0, i] }); lastN = n; }
+      else items.push({ o: i + 1, n: 0, key: [lastN, 1, i] });
+    });
+    for (let j = 1; j <= m; j++) if (!used.has(j)) items.push({ o: 0, n: j, key: [j, 0.5, 0] });
+    items.sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2]);
+    return items.map(({ o, n }) => ({ o, n }));
+  }
+  let pairSeq = 0;
+  async function refreshPages(preset) {
     const ready = state.old && state.neu;
     $('run').disabled = !ready || state.busy;
     $('runHint').textContent = ready ? '' : '旧版と新版の両方を選んでください';
-    if (!ready) return;
-    const n = Math.min(state.old.numPages, state.neu.numPages);
-    state.pageCount = n;
-    const sel = $('page'); sel.innerHTML = '';
-    if (n > 1) sel.add(new Option(`すべてのページ（${n} ページ）`, 'all'));
-    for (let i = 1; i <= n; i++) sel.add(new Option(`${i} ページ目`, i));
-    sel.disabled = n <= 1;
-    if (state.old.numPages !== state.neu.numPages)
-      showWarn(`ページ数が違います（旧版 ${state.old.numPages} / 新版 ${state.neu.numPages}）。先頭から ${n} ページ分を比較できます。`);
+    if (!ready) { $('pairInfo').innerHTML = ''; return; }
+    const seq = ++pairSeq, no = state.old.numPages, nn = state.neu.numPages;
+    state.pairsManual = false;
+    if (preset) state.pairs = preset;
+    else if (no === 1 && nn === 1) state.pairs = [{ o: 1, n: 1 }];
+    else {
+      $('run').disabled = true; $('runHint').textContent = 'ページの対応を調べています…';
+      $('pairInfo').textContent = 'ページの対応を調べています…';
+      let map;
+      try {
+        const SO = [], SN = [];
+        for (let i = 1; i <= no; i++) SO.push(await pageSig(state.old, i));
+        for (let j = 1; j <= nn; j++) SN.push(await pageSig(state.neu, j));
+        map = alignPages(SO, SN);
+      } catch (e) { console.error(e); map = Array.from({ length: no }, (_, i) => (i < nn ? i + 1 : 0)); }
+      if (seq !== pairSeq) return;
+      state.pairs = buildPairs(map, nn);
+      $('run').disabled = state.busy; $('runHint').textContent = '';
+    }
+    buildPageSelect();
+    renderPairInfo();
     inspectSelected();
   }
+  function buildPageSelect() {
+    const n = state.pairs.length;
+    state.pageCount = n;
+    const sel = $('page'), cur = sel.value; sel.innerHTML = '';
+    const paired = state.pairs.map((p, i) => i + 1).filter((k) => PO(k) && PN(k));
+    if (n > 1) sel.add(new Option(pairsId() ? `すべてのページ（${n} ページ）` : `すべてのページ（${paired.length} 組${n > paired.length ? `＋追加・削除 ${n - paired.length} ページ` : ''}）`, 'all'));
+    for (const k of paired) sel.add(new Option(pairsId() ? `${k} ページ目` : PO(k) === PN(k) ? `${PO(k)} ページ目` : `旧版 ${PO(k)} ↔ 新版 ${PN(k)} ページ目`, k));
+    sel.disabled = sel.options.length <= 1;
+    if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  }
+  function renderPairInfo() {
+    const box = $('pairInfo'), P = state.pairs || [];
+    const no = state.old.numPages, nn = state.neu.numPages;
+    if (pairsId()) { box.innerHTML = no > 1 ? `<span class="pairsum">ページの対応：旧版・新版とも ${no} ページで、同じ番号のページどうしを比べます。</span> <button type="button" class="linkbtn" id="pairEdit">対応を確認・変更</button>${pairTable()}` : ''; return; }
+    const moved = P.filter((p) => p.o && p.n && p.o !== p.n), add = P.filter((p) => !p.o), del = P.filter((p) => !p.n);
+    const parts = [];
+    if (add.length) parts.push(`新版で追加されたページ：<b>${add.map((p) => `新版 ${p.n}`).join('・')}</b>`);
+    if (del.length) parts.push(`旧版から削除されたページ：<b>${del.map((p) => `旧版 ${p.o}`).join('・')}</b>`);
+    if (moved.length) parts.push(`番号がずれたページ：${moved.slice(0, 6).map((p) => `旧版 ${p.o} ↔ 新版 ${p.n}`).join('、')}${moved.length > 6 ? ` ほか ${moved.length - 6} 組` : ''}`);
+    box.innerHTML = `<div class="pairwarn">ページ数や並びが違うため（旧版 ${no} ページ / 新版 ${nn} ページ）、${state.pairsManual ? '指定されたとおりにページを組み合わせます' : '内容の似ているページどうしを自動で組み合わせました'}。<br>${parts.join('<br>')}<br><button type="button" class="linkbtn" id="pairEdit">対応を確認・変更</button></div>${pairTable()}`;
+  }
+  function pairTable() {
+    const no = state.old.numPages, nn = state.neu.numPages, P = state.pairs || [];
+    const toNew = new Array(no + 1).fill(0); for (const p of P) if (p.o) toNew[p.o] = p.n;
+    let rows = '';
+    for (let o = 1; o <= no; o++) {
+      const opts = [`<option value="0"${toNew[o] ? '' : ' selected'}>対応なし（削除されたページ）</option>`];
+      for (let n = 1; n <= nn; n++) opts.push(`<option value="${n}"${toNew[o] === n ? ' selected' : ''}>新版 ${n} ページ目</option>`);
+      rows += `<tr><td>旧版 ${o} ページ目</td><td>↔</td><td><select data-po="${o}">${opts.join('')}</select></td></tr>`;
+    }
+    const used = new Set(toNew.filter(Boolean)), adds = [];
+    for (let n = 1; n <= nn; n++) if (!used.has(n)) adds.push(n);
+    return `<div class="pairedit" id="pairEditBox" hidden><table>${rows}</table>
+      <p>${adds.length ? `どの旧版にも対応しない新版のページ（追加されたページ）：${adds.map((n) => `新版 ${n}`).join('・')}` : '新版のページはすべて旧版のどれかに対応しています。'}</p>
+      <button type="button" class="linkbtn" id="pairAuto">自動の対応に戻す</button></div>`;
+  }
+  $('pairInfo').addEventListener('click', (e) => {
+    if (e.target.id === 'pairEdit') { const b = $('pairEditBox'); if (b) b.hidden = !b.hidden; }
+    else if (e.target.id === 'pairAuto') { refreshPages().then(() => { const b = $('pairEditBox'); if (b) b.hidden = false; }); }
+  });
+  $('pairInfo').addEventListener('change', (e) => {
+    const sel = e.target.closest('select[data-po]'); if (!sel || state.busy) return;
+    const no = state.old.numPages, nn = state.neu.numPages, o = +sel.dataset.po, n = +sel.value;
+    const map = new Array(no).fill(0); for (const p of state.pairs) if (p.o) map[p.o - 1] = p.n;
+    if (n) for (let i = 0; i < no; i++) if (map[i] === n) map[i] = 0;   // 同じ新版のページは 1 つの旧版にだけ対応させる
+    map[o - 1] = n;
+    state.pairs = buildPairs(map, nn); state.pairsManual = true;
+    // 組み合わせが変わったので、前の比較結果は片付ける（ページの番号が合わなくなるため）
+    if (state.results && state.results.size) { closeDetail(); state.results = new Map(); state.runPages = []; state.result = null; $('result').classList.remove('on'); renderPagesBar(); }
+    buildPageSelect(); renderPairInfo(); $('pairEditBox').hidden = false;
+    inspectSelected();
+  });
 
   // ---------- 図面の種類と解像度 ----------
   async function inspect(doc, pageNo) {
@@ -1036,10 +1216,10 @@ function findRegions(removed, added, w, h, p, recolor) {
 
   let inspectSeq = 0;
   async function inspectSelected() {
-    const seq = ++inspectSeq, pageNo = +$('page').value || 1;
+    const seq = ++inspectSeq, pageNo = +$('page').value || firstPaired();
     $('kindInfo').textContent = '図面を調べています…';
     try {
-      const [io, inew] = await Promise.all([inspect(state.old, pageNo), inspect(state.neu, pageNo)]);
+      const [io, inew] = await Promise.all([inspect(state.old, PO(pageNo)), inspect(state.neu, PN(pageNo))]);
       if (seq !== inspectSeq) return;
       state.info = io; state.infoNew = inew; state.infoPage = pageNo;
       updateKindInfo();
@@ -1101,7 +1281,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const PT = 72 / MM, s = D / 72;
     const sp = Math.min(0.1 * PT, 0.9 / s);   // 点の間隔（0.1mm 以下）
     prog('図形データを読み取っています…', 10);
-    const [VO, VN] = await Promise.all([vectorPoints(state.old, pageNo, sp), vectorPoints(state.neu, pageNo, sp)]);
+    const [VO, VN] = await Promise.all([vectorPoints(state.old, PO(pageNo), sp), vectorPoints(state.neu, PN(pageNo), sp)]);
     if (state.cancel) throw new Error('CANCEL');
     const Tpt = T.identity ? null : scaleT(T, 1 / S);
     if (Tpt) for (let i = 0; i < VN.x.length; i++) { const q = toOldPt(Tpt, VN.x[i], VN.y[i]); VN.x[i] = q[0]; VN.y[i] = q[1]; }
@@ -1124,7 +1304,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     for (let y0 = 0; y0 < dh; y0 += TH) for (let x0 = 0; x0 < dw; x0 += TW) {
       if (state.cancel) throw new Error('CANCEL');
       const w = Math.min(TW, dw - x0), h = Math.min(TH, dh - y0);
-      const [ro, rn] = await Promise.all([renderRect(state.old, pageNo, s, x0, y0, w, h), renderRect(state.neu, pageNo, s, x0, y0, w, h, Td)]);
+      const [ro, rn] = await Promise.all([renderRect(state.old, PO(pageNo), s, x0, y0, w, h), renderRect(state.neu, PN(pageNo), s, x0, y0, w, h, Td)]);
       const go = grayOf(ro.ctx, w, h).gray, gn = grayOf(rn.ctx, w, h).gray;
       ro.cv.width = rn.cv.width = 0;
       for (let y = 0; y < h; y++) {
@@ -1513,7 +1693,7 @@ function findRegions(removed, added, w, h, p, recolor) {
   async function computePage(pageNo, prog) {
     const t0 = performance.now();
     const [io, inew] = state.infoPage === pageNo ? [state.info, state.infoNew]
-      : await Promise.all([inspect(state.old, pageNo), inspect(state.neu, pageNo)]);
+      : await Promise.all([inspect(state.old, PO(pageNo)), inspect(state.neu, PN(pageNo))]);
     const kind = $('kind').value === 'auto' ? io.kind : $('kind').value;
     const warn = [];
     let dpi = +$('dpi').value || autoDpi(kind, io.items.length);
@@ -1522,7 +1702,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const useVec = $('method').value !== 'raster' && kind === 'cad' && !io.nImages && !inew.nImages;
     if (area * (dpi / 72) ** 2 > MAX_ANALYSIS_PX) {
       const d2 = Math.floor(72 * Math.sqrt(MAX_ANALYSIS_PX / area));
-      if (!useVec) warn.push(`${pageNo} ページ目は図面が大きいため、解像度を ${dpi} → ${d2} dpi に下げて処理しました。`); dpi = d2;
+      if (!useVec) warn.push(`${pname(pageNo)}は図面が大きいため、解像度を ${dpi} → ${d2} dpi に下げて処理しました。`); dpi = d2;
     }
     const S = dpi / 72, W = Math.ceil(io.wPt * S), H = Math.ceil(io.hPt * S);
     const k = Math.max(1, Math.ceil(Math.sqrt(W * H / MAX_DISPLAY_PX))), D = dpi / k;
@@ -1536,7 +1716,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     let Tt = null, how = '';
     if ($('align').value === '1' && useText) Tt = textAlign(io.items, inew.items, io.wPt / 2, io.hPt / 2);
     const needEstimate = $('align').value === '1' && !Tt;
-    const [ra, rb] = await Promise.all([renderRect(state.old, pageNo, A, 0, 0, aw, ah), renderRect(state.neu, pageNo, A, 0, 0, anw, anh)]);
+    const [ra, rb] = await Promise.all([renderRect(state.old, PO(pageNo), A, 0, 0, aw, ah), renderRect(state.neu, PN(pageNo), A, 0, 0, anw, anh)]);
     const ga = grayOf(ra.ctx, aw, ah).gray, gb = grayOf(rb.ctx, anw, anh).gray;
     ra.cv.width = rb.cv.width = 0;
     const prep = await call({ cmd: 'prepare', oldG: ga, w: aw, h: ah, newG: gb, nw: anw, nh: anh, cx: aw / 2, cy: ah / 2,
@@ -1584,7 +1764,7 @@ function findRegions(removed, added, w, h, p, recolor) {
         const ox = X0 - MARGIN, oy = Y0 - MARGIN, tw = cw + 2 * MARGIN, th = ch + 2 * MARGIN;
         const el = (performance.now() - t0) / 1000, eta = ti ? el / ti * (tiles.length - ti) : 0;
         prog(`比較中… ${ti + 1} / ${tiles.length} 区画${ti ? `（残り 約 ${Math.ceil(eta)} 秒）` : ''}`, 6 + 86 * ti / tiles.length);
-        const [ro, rn] = await Promise.all([renderRect(state.old, pageNo, S, ox, oy, tw, th), renderRect(state.neu, pageNo, S, ox, oy, tw, th, T)]);
+        const [ro, rn] = await Promise.all([renderRect(state.old, PO(pageNo), S, ox, oy, tw, th), renderRect(state.neu, PN(pageNo), S, ox, oy, tw, th, T)]);
         const col = kind === 'cad';   // 線の色の変更は CAD 図面だけで調べる（スキャンは色むらで誤検出が多い）
         const go = grayOf(ro.ctx, tw, th, false, col), gn = grayOf(rn.ctx, tw, th, false, col);
         const og = go.gray, ng = gn.gray;
@@ -1613,7 +1793,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     }
     regions = orderRegions(regions, dw, dh, D);
 
-    return { page: pageNo, dpi, D, k, S, W, H, dw, dh, wPt: io.wPt, hPt: io.hPt, annotsOld: io.annots, annotsNew: inew.annots,
+    return { page: pageNo, po: PO(pageNo), pn: PN(pageNo), dpi, D, k, S, W, H, dw, dh, wPt: io.wPt, hPt: io.hPt, annotsOld: io.annots, annotsNew: inew.annots,
       itemsOld: io.items, itemsNew: inew.items, Tpt: T.identity ? null : scaleT(T, 1 / S),
       flagsRLE: rle(flagsView), regions, T, how, kind, dp, textInfo, warn, ms: performance.now() - t0, ntiles, vec: !!vecInfo, vecInfo };
   }
@@ -1650,9 +1830,15 @@ function findRegions(removed, added, w, h, p, recolor) {
     try {
       for (let i = 0; i < pages.length; i++) {
         if (state.cancel) throw new Error('CANCEL');
-        const pg = pages[i], pre = pages.length > 1 ? `ページ ${pg}（${i + 1} / ${pages.length}）：` : '';
+        const pg = pages[i], pre = pages.length > 1 ? `ページ ${plab(pg)}（${i + 1} / ${pages.length}）：` : '';
         state.computing = pg; renderPagesBar();
         let r;
+        const pp = pairOf(pg);
+        if (!pp.o || !pp.n) {   // 片方にしかないページは比べない
+          state.results.set(pg, { page: pg, po: pp.o, pn: pp.n, only: pp.o ? 'old' : 'new',
+            error: pp.o ? `旧版 ${pp.o} ページ目は新版にありません（削除されたページ）` : `新版 ${pp.n} ページ目は新しく追加されたページです`, regions: [] });
+          continue;
+        }
         try {
           r = await computePage(pg, (m, pct) => setProgress(pre + m, (i + pct / 100) / pages.length * 100));
           warns.push(...r.warn);
@@ -1690,8 +1876,8 @@ function findRegions(removed, added, w, h, p, recolor) {
         const span = (ps) => ps.length > 2 && ps[ps.length - 1] - ps[0] === ps.length - 1 ? `${ps[0]}〜${ps[ps.length - 1]}` : ps.join('・');
         showWarn([...groups].map(([k, ps]) => ps.length ? `${span(ps)} ページ目は${k}` : k).join(' '));
       }
-      const errs = [...state.results.values()].filter((r) => r.error);
-      if (errs.length) showErr(errs.map((r) => `${r.page} ページ目: ${r.error}`).join(' / '));
+      const errs = [...state.results.values()].filter((r) => r.error && !r.only);
+      if (errs.length) showErr(errs.map((r) => `${pname(r.page)}: ${r.error}`).join(' / '));
       if (!state.cancel) {
         try {
           const n = await detectMoves((m, pct) => setProgress(m, pct));
@@ -1731,13 +1917,14 @@ function findRegions(removed, added, w, h, p, recolor) {
     const chips = pages.map((pg) => {
       const r = state.results.get(pg), cur = state.result && state.result.page === pg;
       let cls = 'pchip', label;
-      if (r && r.error) { cls += ' err'; label = 'エラー'; done++; }
+      if (r && r.only) { cls += ' only'; label = r.only === 'new' ? 'ページ追加' : 'ページ削除'; done++; }
+      else if (r && r.error) { cls += ' err'; label = 'エラー'; done++; }
       else if (r) {
         done++; total += r.regions.length; if (r.regions.length) withCh++;
         label = r.regions.length ? `${r.regions.length} 件` : '変更なし'; cls += r.regions.length ? ' has' : ' none';
       } else { cls += ' wait'; label = state.computing === pg ? '比較中…' : '待ち'; }
       if (cur) cls += ' cur';
-      return `<button class="${cls}" data-page="${pg}" ${r && !r.error ? '' : 'disabled'}><b>${pg}</b><span>${label}</span></button>`;
+      return `<button class="${cls}" data-page="${pg}" ${r && !r.error ? '' : 'disabled'}${r && r.only ? ` title="${esc(r.error)}"` : ''}><b>${plab(pg)}</b><span>${label}</span></button>`;
     }).join('');
     bar.innerHTML = `<div class="ptot">全 ${pages.length} ページ中 ${done < pages.length ? `${done} ページ比較済み・` : ''}<b>${withCh}</b> ページに変更（合計 <b>${total}</b> 件）　<small>ページ番号をクリックすると、そのページの結果を表示します</small></div><div class="pchips">${chips}</div>`;
     $('result').classList.add('on');
@@ -1774,7 +1961,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const nT = r.regions.filter((g) => g.notes.some((n) => n !== '色の変更')).length;
     const T = r.T, alignTxt = T.identity ? `ズレなし${r.how}` : `ズレ補正${r.how} ${(T.tx / r.dpi * MM).toFixed(2)}, ${(T.ty / r.dpi * MM).toFixed(2)} mm`;
     $('summary').innerHTML = `
-      <div class="stat"><b>${r.regions.length}</b><span>変更箇所（${r.page}/${state.pageCount} ページ）</span></div>
+      <div class="stat"><b>${r.regions.length}</b><span>変更箇所（${pairsId() ? `${r.page}/${state.pageCount} ページ` : `旧版 ${PO(r.page)}・新版 ${PN(r.page)} ページ`}）</span></div>
       <div class="stat"><b style="color:var(--removed)">${nR}</b><span>削除</span></div>
       <div class="stat"><b style="color:var(--added)">${nA}</b><span>追加</span></div>
       <div class="stat"><b style="color:var(--changed)">${nC}</b><span>変更（削除＋追加）</span></div>
@@ -1788,8 +1975,8 @@ function findRegions(removed, added, w, h, p, recolor) {
     $('overlay').innerHTML = r.regions.map((g, i) =>
       `<div class="ob" data-i="${i}" style="left:${g.x / r.dw * 100}%;top:${g.y / r.dh * 100}%;width:${g.w / r.dw * 100}%;height:${g.h / r.dh * 100}%"><span>${i + 1}</span></div>`).join('');
     $('result').classList.add('on');
-    $('prevPage').disabled = r.page <= 1;
-    $('nextPage').disabled = r.page >= state.pageCount;
+    $('prevPage').disabled = stepPage(-1) < 1;
+    $('nextPage').disabled = stepPage(1) > state.pageCount;
     if ((state.runPages || []).length <= 1) $('page').value = r.page;   // 全ページ比較のときは「すべてのページ」のままにする
     // 横長の図面（長辺が短辺の 3 倍超）は、文章のように折り返して全体を見せる
     r.long = r.dw / r.dh > 3;
@@ -1818,7 +2005,7 @@ function findRegions(removed, added, w, h, p, recolor) {
           head = `<tr class="grow"><td colspan="4">まとまり ${g.group}　<span>左端から ${mm(x0)}〜${mm(x1)} mm・${gs.length} 件</span></td></tr>`;
         }
         const [c, t] = kindOf(g);
-        const mv = g.move ? `<br><button class="mvlink" data-goto="${g.move.other.page}:${g.move.other.idx}">${g.move.role === 'from' ? `移動先（新版 ${g.move.other.page} ページ）を見る` : `移動元（旧版 ${g.move.other.page} ページ）を見る`} →</button>` : '';
+        const mv = g.move ? `<br><button class="mvlink" data-goto="${g.move.other.page}:${g.move.other.idx}">${g.move.role === 'from' ? `移動先（新版 ${PN(g.move.other.page)} ページ）を見る` : `移動元（旧版 ${PO(g.move.other.page)} ページ）を見る`} →</button>` : '';
         const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(notesOf(g, i).slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
         return `${head}<tr data-i="${i}"><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
       }).join('')}</tbody></table>`;
@@ -2071,8 +2258,8 @@ function findRegions(removed, added, w, h, p, recolor) {
     const seq = (p.seq = (p.seq || 0) + 1);
     p.el.classList.add('busy');
     const ox = v.cx * s - cw / 2, oy = v.cy * s - ch / 2;
-    const [ro, rn] = await Promise.all([renderRect(state.old, r.page, s, ox, oy, cw, ch),
-      renderRect(state.neu, r.page, s, ox, oy, cw, ch, r.Tpt ? scaleT(r.Tpt, s) : null)]);
+    const [ro, rn] = await Promise.all([renderRect(state.old, PO(r.page), s, ox, oy, cw, ch),
+      renderRect(state.neu, PN(r.page), s, ox, oy, cw, ch, r.Tpt ? scaleT(r.Tpt, s) : null)]);
     if (seq !== p.seq || state.result !== r) { ro.cv.width = rn.cv.width = 0; return; }
     const col = r.kind === 'cad', ga = grayOf(ro.ctx, cw, ch, false, col), gb = grayOf(rn.ctx, cw, ch, false, col);
     const a = ga.gray, b = gb.gray;
@@ -2095,7 +2282,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const W = p.el.clientWidth, H = p.el.clientHeight; if (!W || !H) return;
     const dpr = window.devicePixelRatio || 1, s = v.z * dpr, cw = Math.round(W * dpr), ch = Math.round(H * dpr);
     const doc = p.key === 'old' ? state.old : state.neu;
-    const page = await doc.getPage(r.page);
+    const page = await doc.getPage(p.key === 'old' ? PO(r.page) : PN(r.page));
     const vp = page.getViewport({ scale: s });
     const off = document.createElement('canvas'); off.width = cw; off.height = ch;
     const tr = makeTr(p.key === 'old' || !r.Tpt ? null : scaleT(r.Tpt, s), v.cx * s - cw / 2, v.cy * s - ch / 2);
@@ -2236,8 +2423,8 @@ function findRegions(removed, added, w, h, p, recolor) {
     const cw = clip.x1 - clip.x0, ch = clip.y1 - clip.y0;
     const Sd = detailScale(cw, ch), ox = clip.x0 * Sd, oy = clip.y0 * Sd;
     const w = Math.max(1, Math.round(cw * Sd)), h = Math.max(1, Math.round(ch * Sd));
-    const [ro, rn] = await Promise.all([renderRect(state.old, oldPage, Sd, ox, oy, w, h),
-      renderRect(state.neu, newPage, Sd, ox, oy, w, h, Tn ? scaleT(Tn, Sd) : null)]);
+    const [ro, rn] = await Promise.all([renderRect(state.old, PO(oldPage), Sd, ox, oy, w, h),
+      renderRect(state.neu, PN(newPage), Sd, ox, oy, w, h, Tn ? scaleT(Tn, Sd) : null)]);
     const col = r.kind === 'cad', a = grayOf(ro.ctx, w, h, keep, col), b = grayOf(rn.ctx, w, h, keep, col);
     ro.cv.width = rn.cv.width = 0;
     const dp = clipParams(r, Sd, exact);
@@ -2374,8 +2561,8 @@ function findRegions(removed, added, w, h, p, recolor) {
       const keep = (g) => g.notes.filter((x) => !/^(文字削除|文字追加|位置変更)/.test(x));
       A.g.move = { role: 'from', other: { page: B.r.page, idx: B.idx }, pair };
       B.g.move = { role: 'to', other: { page: A.r.page, idx: A.idx }, pair };
-      A.g.notes = [`移動の可能性：新版 ${B.r.page} ページ（${mm(B.r, B.g.x)}, ${mm(B.r, B.g.y)} mm）に類似内容あり（類似度 ${pct}）`, innerNote, ...keep(A.g)];
-      B.g.notes = [`旧版 ${A.r.page} ページ（${mm(A.r, A.g.x)}, ${mm(A.r, A.g.y)} mm）と類似内容あり（類似度 ${pct}）`, innerNote, ...keep(B.g)];
+      A.g.notes = [`移動の可能性：新版 ${PN(B.r.page)} ページ（${mm(B.r, B.g.x)}, ${mm(B.r, B.g.y)} mm）に類似内容あり（類似度 ${pct}）`, innerNote, ...keep(A.g)];
+      B.g.notes = [`旧版 ${PO(A.r.page)} ページ（${mm(A.r, A.g.x)}, ${mm(A.r, A.g.y)} mm）と類似内容あり（類似度 ${pct}）`, innerNote, ...keep(B.g)];
     }
     // ブロックに含めた箇所を一覧から外し、番号を振り直す
     if (pairs.length) {
@@ -2423,7 +2610,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const [, kt] = kindOf(g), mm = (v) => (v * MM / r.D).toFixed(1);
     const mv = g.move && g.move.pair;
     $('dTitle').textContent = mv
-      ? `変更箇所 ${i + 1}　ブロックの移動　旧版 ${mv.a.r.page} ページ → 新版 ${mv.b.r.page} ページ（類似度 ${Math.round(mv.score * 100)}%）`
+      ? `変更箇所 ${i + 1}　ブロックの移動　旧版 ${PO(mv.a.r.page)} ページ → 新版 ${PN(mv.b.r.page)} ページ（類似度 ${Math.round(mv.score * 100)}%）`
       : `変更箇所 ${i + 1}　${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${mm(g.w)}×${mm(g.h)} mm`;
     $('dNote').textContent = g.notes.length ? `内容: ${notesOf(g, state.detailIdx).join(' / ')}` : '';
     $('detail').classList.add('on');
@@ -2493,7 +2680,7 @@ function findRegions(removed, added, w, h, p, recolor) {
   $('dNext').onclick = () => openDetail(state.detailIdx + 1);
 
   // ---------- 保存 ----------
-  const baseName = () => `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_p${state.result.page}`;
+  const baseName = () => `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_p${pairsId() ? state.result.page : `${PO(state.result.page)}-${PN(state.result.page)}`}`;
   function download(blob, name) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
@@ -2523,13 +2710,14 @@ function findRegions(removed, added, w, h, p, recolor) {
   $('dlCsv').onclick = () => {
     // 比較したすべてのページの変更箇所を 1 つの CSV にまとめる
     const q = (x) => `"${String(x).replace(/"/g, '""')}"`;
-    const rows = [['ページ', 'まとまり', 'No', '種別', 'x_mm', 'y_mm', '幅_mm', '高さ_mm', '内容（文字・注記の変更）']];
+    const rows = [[pairsId() ? 'ページ' : 'ページ（旧→新）', 'まとまり', 'No', '種別', 'x_mm', 'y_mm', '幅_mm', '高さ_mm', '内容（文字・注記の変更）']];
     const all = [...state.results.values()].sort((x, y) => x.page - y.page);
     for (const r of all) {
-      if (r.error) { rows.push([r.page, '', '', 'エラー', '', '', '', '', q(r.error)]); continue; }
-      if (!r.regions.length && all.length > 1) { rows.push([r.page, '', '', '変更なし', '', '', '', '', '']); continue; }
+      if (r.only) { rows.push([q(plab(r.page)), '', '', r.only === 'new' ? 'ページ追加' : 'ページ削除', '', '', '', '', q(r.error)]); continue; }
+      if (r.error) { rows.push([q(plab(r.page)), '', '', 'エラー', '', '', '', '', q(r.error)]); continue; }
+      if (!r.regions.length && all.length > 1) { rows.push([q(plab(r.page)), '', '', '変更なし', '', '', '', '', '']); continue; }
       const mm = (v) => (v * MM / r.D).toFixed(1);
-      r.regions.forEach((g, i) => rows.push([r.page, g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(notesOf(g, i).join(' / '))]));
+      r.regions.forEach((g, i) => rows.push([q(plab(r.page)), g.group || '', i + 1, kindOf(g)[1], mm(g.x), mm(g.y), mm(g.w), mm(g.h), q(notesOf(g, i).join(' / '))]));
     }
     const name = all.length > 1 ? `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_全ページ` : baseName();
     download(new Blob(['\ufeff' + rows.map((x) => x.join(',')).join('\r\n')], { type: 'text/csv' }), `${name}.csv`);
@@ -2596,9 +2784,9 @@ function findRegions(removed, added, w, h, p, recolor) {
     try {
       const src = which === 'old' ? ctx.srcOld : ctx.srcNew;
       if (src) {
-        const pg = src.getPage(pageNo - 1), mb = pg.getMediaBox();
+        const pg = src.getPage((which === 'old' ? PO(pageNo) : PN(pageNo)) - 1), mb = pg.getMediaBox();
         const em = await ctx.out.embedPage(pg, { left: mb.x, bottom: mb.y, right: mb.x + mb.width, top: mb.y + mb.height });
-        const pj = await (which === 'old' ? state.old : state.neu).getPage(pageNo);
+        const pj = await (which === 'old' ? state.old : state.neu).getPage(which === 'old' ? PO(pageNo) : PN(pageNo));
         e = { em, lb: [mb.x, mb.y], V: pj.getViewport({ scale: 1 }).transform };
       }
     } catch (err) { console.error(err); }
@@ -2656,14 +2844,14 @@ function findRegions(removed, added, w, h, p, recolor) {
       page.drawRectangle({ x, y: y + h, width: tw + fs * 0.5, height: fs * 1.2, color: ORANGE() });
       page.drawText(label, { x: x + fs * 0.25, y: y + h + fs * 0.25, size: fs, font, color: PDFLib.rgb(1, 1, 1) });
     });
-    const head = await textPng(out, [{ text: `${r.page} ページ目　変更箇所 ${r.regions.length} 件　（赤＝削除　青＝追加　紫＝色だけ変更　灰＝変更なし　橙の枠＝変更箇所）`, size: 14, bold: true }], Math.min(r.wPt * sc - 20, 900));
+    const head = await textPng(out, [{ text: `${pname(r.page)}　変更箇所 ${r.regions.length} 件　（赤＝削除　青＝追加　紫＝色だけ変更　灰＝変更なし　橙の枠＝変更箇所）`, size: 14, bold: true }], Math.min(r.wPt * sc - 20, 900));
     drawImg(page, head, 10, (r.hPt + HEAD) * sc - 8);
   }
   async function detailPage(ctx, r, g, i) {
     const { out } = ctx, W = 842, H = 595, page = out.addPage([W, H]);
     const mv = g.move && g.move.pair, [, kt] = kindOf(g), mmv = (v) => (v * MM / r.D).toFixed(1);
-    const title = mv ? `${r.page} ページ　変更箇所 ${i + 1}　ブロックの移動　旧版 ${mv.a.r.page} ページ → 新版 ${mv.b.r.page} ページ（類似度 ${Math.round(mv.score * 100)}%）`
-      : `${r.page} ページ　変更箇所 ${i + 1}　${kt}　位置 x=${mmv(g.x)}, y=${mmv(g.y)} mm　大きさ ${mmv(g.w)}×${mmv(g.h)} mm`;
+    const title = mv ? `${pname(r.page)}　変更箇所 ${i + 1}　ブロックの移動　旧版 ${PO(mv.a.r.page)} ページ → 新版 ${PN(mv.b.r.page)} ページ（類似度 ${Math.round(mv.score * 100)}%）`
+      : `${pname(r.page)}　変更箇所 ${i + 1}　${kt}　位置 x=${mmv(g.x)}, y=${mmv(g.y)} mm　大きさ ${mmv(g.w)}×${mmv(g.h)} mm`;
     const lines = [{ text: title, size: 12, bold: true }];
     if (g.notes.length) lines.push({ text: `内容：${g.notes.slice(0, 8).join(' / ')}${g.notes.length > 8 ? ' ほか' : ''}`, size: 8.5, color: '#9a4a00' });
     let top = H - 20 - drawImg(page, await textPng(out, lines, W - 56), 28, H - 20) - 6;
@@ -2678,7 +2866,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     if (!eOld || !eNew) eOld = eNew = null;
     const res = await clipDiff(A, oldPage, newPage, clip, Tn, exact, !eOld);
     // 横長の範囲は 3 段、それ以外は 3 列
-    const caps = ['差分（赤＝削除　青＝追加　紫＝色の変更）', `旧版（変更前）${oldPage} ページ`, `新版（変更後）${newPage} ページ`], CAP = 14, GAP = 10, bottom = 22;
+    const caps = ['差分（赤＝削除　青＝追加　紫＝色の変更）', `旧版（変更前）${PO(oldPage)} ページ`, `新版（変更後）${PN(newPage)} ページ`], CAP = 14, GAP = 10, bottom = 22;
     const boxes = [];
     if (cw / ch >= 1.3) {
       const bh = (top - bottom - 2 * GAP - 3 * CAP) / 3;
@@ -2725,8 +2913,9 @@ function findRegions(removed, added, w, h, p, recolor) {
       { text: '赤＝削除（旧版のみ）　青＝追加（新版のみ）　紫＝線の色だけ変更　灰＝変更なし。拡大図の「旧版」「新版」は元の図面をそのまま貼っているので、拡大してもにじみません。', size: 9, color: '#5f6873' }]);
     for (const r of all) {
       y -= 6;
-      if (r.error) { await put([{ text: `${r.page} ページ：エラー（${r.error}）`, size: 11, bold: true, color: '#9b1c1c' }]); continue; }
-      await put([{ text: `${r.page} ページ：${r.regions.length ? `変更箇所 ${r.regions.length} 件` : '変更なし'}`, size: 12, bold: true }]);
+      if (r.only) { await put([{ text: `${plab(r.page)}：${r.error}`, size: 11, bold: true, color: r.only === 'new' ? '#1f4fd1' : '#b42318' }]); continue; }
+      if (r.error) { await put([{ text: `${pname(r.page)}：エラー（${r.error}）`, size: 11, bold: true, color: '#9b1c1c' }]); continue; }
+      await put([{ text: `${pname(r.page)}：${r.regions.length ? `変更箇所 ${r.regions.length} 件` : '変更なし'}`, size: 12, bold: true }]);
       const mm = (v) => (v * MM / r.D).toFixed(0);
       for (let i = 0; i < r.regions.length; i++) {
         const g = r.regions[i], [, kt] = kindOf(g);
@@ -2817,7 +3006,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     for (const r of all) { r.canvases = null; r.flags = null; r.rgba = null; }
     let p;
     try {
-      const data = { id, oldBytes: state.oldBytes, neuBytes: state.neuBytes, runPages: state.runPages, results: [...state.results.values()],
+      const data = { id, oldBytes: state.oldBytes, neuBytes: state.neuBytes, runPages: state.runPages, pairs: state.pairs, results: [...state.results.values()],
         settings: Object.fromEntries(SETTINGS.map((k) => [k, $(k).value])) };
       const tx = d.transaction('data', 'readwrite');
       tx.objectStore('data').put(data);   // ここで複製される
@@ -2883,7 +3072,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       await openDocBytes(data.neuBytes, 'neu', meta.newName, 'nameNew', $('dropNew'));
       for (const k of SETTINGS) if (data.settings && data.settings[k] !== undefined) $(k).value = data.settings[k];
       state.info = null; state.infoPage = 0;
-      refreshPages();
+      await refreshPages(data.pairs || Array.from({ length: Math.min(state.old.numPages, state.neu.numPages) }, (_, i) => ({ o: i + 1, n: i + 1 })));
       state.results = new Map(data.results.map((r) => [r.page, r]));
       state.runPages = data.runPages; state.result = null; state.userPicked = false;
       pdfMsg('');
@@ -2912,15 +3101,17 @@ function findRegions(removed, added, w, h, p, recolor) {
     const r = state.result;
     // 一括比較中でも、比較済みのページへは移動できる
     const ok = (pg) => !d || (state.results && state.results.has(pg) && !state.results.get(pg).error);
-    $('prevPage').disabled = !r || r.page <= 1 || !ok(r.page - 1);
-    $('nextPage').disabled = !r || r.page >= state.pageCount || !ok(r.page + 1);
+    $('prevPage').disabled = !r || stepPage(-1) < 1 || !ok(stepPage(-1));
+    $('nextPage').disabled = !r || stepPage(1) > state.pageCount || !ok(stepPage(1));
   }
+  // 前後のページへ（片方にしかないページは飛ばす）
+  const stepPage = (d) => { let k = state.result.page + d; while (k >= 1 && k <= state.pageCount && !(PO(k) && PN(k))) k += d; return k; };
   const gotoPage = (pg) => {
     if (state.results && state.results.has(pg) && !state.results.get(pg).error) { state.userPicked = true; showPage(pg); }
     else if (!state.busy) run([pg]);
   };
-  $('prevPage').onclick = () => gotoPage(state.result.page - 1);
-  $('nextPage').onclick = () => gotoPage(state.result.page + 1);
+  $('prevPage').onclick = () => gotoPage(stepPage(-1));
+  $('nextPage').onclick = () => gotoPage(stepPage(1));
   $('run').onclick = () => {
     const v = $('page').value;
     run(v === 'all' ? Array.from({ length: state.pageCount }, (_, i) => i + 1) : [+v || 1]);
