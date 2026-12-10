@@ -205,6 +205,8 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); color: var(--ac
   border-radius: 8px; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
 .pane.old .pview { border-top: 4px solid var(--removed); }
 .pane.new .pview { border-top: 4px solid var(--added); }
+.sbs.over.on { grid-template-columns: 1fr; }
+.pane.overp .pview { border-top: 4px solid #7a3db8; }
 .pview.drag { cursor: grabbing; }
 .pview canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .pov { position: absolute; inset: 0; pointer-events: none; }
@@ -230,6 +232,9 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 .chip.removed { background: var(--removed); }
 .chip.added { background: var(--added); }
 .chip.changed { background: var(--changed); }
+.chip.moved { background: #0a8f6a; }
+.mvlink { font: inherit; font-size: 12px; margin-top: 4px; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #0a8f6a; background: transparent; color: #0a8f6a; font-weight: 700; }
 .num { font-variant-numeric: tabular-nums; }
 .empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
 .howto { font-size: 14px; color: var(--muted); }
@@ -244,7 +249,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.5（2026-10-17）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.6（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -384,11 +389,16 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
           <div class="pane new"><div class="ptitle"><b>新版（変更後）</b><small id="pnNew"></small></div>
             <div class="pview" id="pvNew"><canvas></canvas><div class="pov"><svg class="annots"></svg><div class="cx"></div><div class="cy"></div><div class="boxes"></div></div><div class="pbusy">描画中…</div></div></div>
         </div>
+        <div class="sbs over" id="over">
+          <div class="pane overp"><div class="ptitle"><b>重ねて表示</b><small>赤＝削除（旧版のみ）　青＝追加（新版のみ）　灰＝変更なし　／　表示の範囲を画面の解像度で比べ直します</small></div>
+            <div class="pview" id="pvOver"><canvas></canvas><div class="pov"><svg class="annots"></svg><div class="cx"></div><div class="cy"></div><div class="boxes"></div></div><div class="pbusy">描画中…</div></div></div>
+        </div>
         <div class="sbsinfo" id="sbsInfo"></div>
         <div class="viewport" id="viewport"><div class="stage" id="stage"><div class="overlay" id="overlay"></div></div></div>
         <div class="row" style="margin-top:10px">
           <button class="ghost" id="dlPng">全体図を保存 (PNG)</button>
           <button class="ghost" id="dlCsv">変更箇所一覧を保存 (CSV)</button>
+          <button class="ghost" id="dlPdf" style="font-weight:700">差分レポートを保存 (PDF・高解像度)</button>
           <span class="howto" id="viewHint">ドラッグで移動、Ctrl＋ホイールで拡大縮小</span>
         </div>
       </div>
@@ -695,7 +705,7 @@ function finish(d) {
   const removed = new Uint8Array(w * h), added = new Uint8Array(w * h), inkm = new Uint8Array(w * h);
   for (let i = 0; i < flags.length; i++) { const v = flags[i]; inkm[i] = v & 1; added[i] = (v >> 1) & 1; removed[i] = (v >> 2) & 1; }
   const regions = findRegions(removed, added, w, h, p);
-  const rgba = colorize(inkm, removed, added, w, h, p.emph);
+  const rgba = colorize(inkm, removed, added, w, h, p.emph, p.gray || 200);
   post({ id: d.id, rgba: rgba.buffer, regions }, [rgba.buffer]);
 }
 // 保存しておいた旗配列から全体図の画像だけを作り直す（ページの切り替え用）
@@ -783,8 +793,10 @@ function findRegions(removed, added, w, h, p) {
   async function loadPdf(file, key, nameId, drop) {
     hideNotices();
     try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      state[key + 'Bytes'] = bytes.slice();   // PDF 出力用に元のファイルを残す（pdf.js に渡した方は使えなくなる）
       const doc = await pdfjsLib.getDocument({
-        data: new Uint8Array(await file.arrayBuffer()),
+        data: bytes,
         // 日本語フォントの文字コード表と標準フォント（pdf.js のワーカーから読むので絶対 URL で渡す）
         cMapUrl: new URL(`${PDFJS}cmaps/`, location.href).href, cMapPacked: true,
         standardFontDataUrl: new URL(`${PDFJS}standard_fonts/`, location.href).href,
@@ -1175,6 +1187,7 @@ function findRegions(removed, added, w, h, p) {
     regions.sort((a, b) => (Math.floor(a.y / band) - Math.floor(b.y / band)) || (a.x - b.x));
 
     return { page: pageNo, dpi, D, k, S, W, H, dw, dh, wPt: io.wPt, hPt: io.hPt, annotsOld: io.annots, annotsNew: inew.annots,
+      itemsOld: io.items, itemsNew: inew.items, Tpt: T.identity ? null : scaleT(T, 1 / S),
       flagsRLE: rle(flagsView), regions, T, how, kind, dp, textInfo, warn, ms: performance.now() - t0, ntiles: tiles.length };
   }
   // 旗配列は大半が 0 なので、同じ値の連続をまとめて圧縮して持つ
@@ -1237,6 +1250,13 @@ function findRegions(removed, added, w, h, p) {
       if (warns.length) showWarn(warns.join(' '));
       const errs = [...state.results.values()].filter((r) => r.error);
       if (errs.length) showErr(errs.map((r) => `${r.page} ページ目: ${r.error}`).join(' / '));
+      if (!state.cancel) {
+        try {
+          const n = await detectMoves((m, pct) => setProgress(m, pct));
+          if (n && shown && state.result) await showPage(state.result.page);   // 移動の表示を反映
+        } catch (e) { console.error(e); }
+        $('progress').classList.remove('on');
+      }
       if (!shown) { const first = [...state.results.values()].find((r) => !r.error); if (first) await showPage(first.page); }
       renderPagesBar(); setNavDisabled(false);
     }
@@ -1296,9 +1316,10 @@ function findRegions(removed, added, w, h, p) {
       stage.insertBefore(c, $('overlay'));
       r.canvases.push(c);
     }
-    const nR = r.regions.filter((g) => g.removed && !g.added).length;
-    const nA = r.regions.filter((g) => g.added && !g.removed).length;
-    const nC = r.regions.length - nR - nA;
+    const nM = r.regions.filter((g) => g.move).length;
+    const nR = r.regions.filter((g) => !g.move && g.removed && !g.added).length;
+    const nA = r.regions.filter((g) => !g.move && g.added && !g.removed).length;
+    const nC = r.regions.length - nR - nA - nM;
     const nT = r.regions.filter((g) => g.notes.length).length;
     const T = r.T, alignTxt = T.identity ? `ズレなし${r.how}` : `ズレ補正${r.how} ${(T.tx / r.dpi * MM).toFixed(2)}, ${(T.ty / r.dpi * MM).toFixed(2)} mm`;
     $('summary').innerHTML = `
@@ -1306,6 +1327,7 @@ function findRegions(removed, added, w, h, p) {
       <div class="stat"><b style="color:var(--removed)">${nR}</b><span>削除</span></div>
       <div class="stat"><b style="color:var(--added)">${nA}</b><span>追加</span></div>
       <div class="stat"><b style="color:var(--changed)">${nC}</b><span>変更（削除＋追加）</span></div>
+      ${nM ? `<div class="stat"><b style="color:#0a8f6a">${nM}</b><span>移動（類似内容あり）</span></div>` : ''}
       ${nT ? `<div class="stat"><b style="color:var(--note)">${nT}</b><span>文字・注記の変更を含む</span></div>` : ''}
       <div class="stat"><b style="font-size:14px;line-height:1.9">${alignTxt}</b><span>${r.kind === 'cad' ? 'CAD' : 'スキャン'}・${r.dpi} dpi・${(r.ms / 1000).toFixed(1)} 秒</span></div>`;
     if (r.regions.length > 300)
@@ -1327,7 +1349,7 @@ function findRegions(removed, added, w, h, p) {
     setMode(r.long ? 'strip' : 'sbs');
     requestAnimationFrame(() => $('result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
-  const kindOf = (g) => g.removed && g.added ? ['changed', '変更'] : g.removed ? ['removed', '削除'] : ['added', '追加'];
+  const kindOf = (g) => g.move ? ['moved', '移動'] : g.removed && g.added ? ['changed', '変更'] : g.removed ? ['removed', '削除'] : ['added', '追加'];
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function renderList(r) {
     const el = $('list');
@@ -1336,11 +1358,19 @@ function findRegions(removed, added, w, h, p) {
     el.innerHTML = `<table><thead><tr><th>No</th><th>種別</th><th>位置 (x, y)</th><th>大きさ</th></tr></thead><tbody>${
       r.regions.map((g, i) => {
         const [c, t] = kindOf(g);
-        const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(g.notes.slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}</td></tr>` : '';
+        const mv = g.move ? `<br><button class="mvlink" data-goto="${g.move.other.page}:${g.move.other.idx}">${g.move.role === 'from' ? `移動先（新版 ${g.move.other.page} ページ）を見る` : `移動元（旧版 ${g.move.other.page} ページ）を見る`} →</button>` : '';
+        const note = g.notes.length ? `<tr data-i="${i}" class="noterow"><td></td><td colspan="3" class="note">${esc(g.notes.slice(0, 6).join(' / '))}${g.notes.length > 6 ? ` ほか ${g.notes.length - 6} 件` : ''}${mv}</td></tr>` : '';
         return `<tr data-i="${i}"><td class="num">${i + 1}</td><td><span class="chip ${c}">${t}</span></td><td class="num">${mm(g.x)}, ${mm(g.y)}</td><td class="num">${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)}</td></tr>${note}`;
       }).join('')}</tbody></table>`;
   }
-  $('list').addEventListener('click', (e) => {
+  $('list').addEventListener('click', async (e) => {
+    const go = e.target.closest('[data-goto]');
+    if (go) {   // 移動先・移動元のページへ
+      const [pg, idx] = go.dataset.goto.split(':').map(Number);
+      state.userPicked = true;
+      if (!state.result || state.result.page !== pg) await showPage(pg);
+      openDetail(idx); return;
+    }
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
     openDetail(+tr.dataset.i);
   });
@@ -1356,27 +1386,23 @@ function findRegions(removed, added, w, h, p) {
     for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', b.dataset.mode === m ? 'true' : 'false');
     $('strips').classList.toggle('on', m === 'strip');
     $('sbs').classList.toggle('on', m === 'sbs');
-    $('sbsInfo').style.display = m === 'sbs' ? 'block' : 'none';
-    vpEl.classList.toggle('off', m !== 'free');
+    $('over').classList.toggle('on', m === 'free');
+    $('sbsInfo').style.display = m === 'sbs' || m === 'free' ? 'block' : 'none';
+    vpEl.classList.add('off');   // 以前の固定解像度の重ね表示は使わない（PNG 保存用の画像だけ持つ）
     $('freeTools').style.display = m === 'strip' ? 'none' : 'contents';
     $('viewHint').textContent = {
       strip: 'クリックした場所を左右に並べて表示します。番号をクリックすると、その箇所を表示します',
       sbs: 'ドラッグ・ホイールで移動、Ctrl＋ホイール（またはダブルクリック）で拡大。左右は同じように動きます',
-      free: 'ドラッグで移動、Ctrl＋ホイールで拡大縮小。赤＝削除、青＝追加',
+      free: 'ドラッグ・ホイールで移動、Ctrl＋ホイール（またはダブルクリック）で拡大。左右比較と同じ位置・倍率で表示します',
     }[m];
     if (m === 'strip') buildStrips();
-    else if (m === 'sbs') {
+    else {
       // 横長でない図面は、枠の高さを図面の縦横比に合わせて余白を減らす
-      const w = panes[0].el.clientWidth || 500;
+      const w = viewEl().clientWidth || 500;
       const hgt = r.long ? window.innerHeight * 0.62 : Math.min(window.innerHeight * 0.62, Math.max(260, w * r.hPt / r.wPt * 1.04));
       for (const p of panes) p.el.style.height = `${Math.round(hgt)}px`;
+      for (const p of panes) p.rv = null;   // 枠の大きさが変わるので描き直す
       if (!state.sv) sbsHome(); else sbsUpdate();
-    }
-    else {
-      const fitH = r.dh * (vpEl.clientWidth / r.dw) + 4;
-      vpEl.style.height = r.long ? `${Math.round(window.innerHeight * 0.6)}px`
-        : `${Math.round(Math.max(140, Math.min(window.innerHeight * 0.7, fitH)))}px`;
-      if (!state.freeInit) { state.freeInit = true; requestAnimationFrame(freeFit); }
     }
   }
   function buildStrips() {
@@ -1436,7 +1462,7 @@ function findRegions(removed, added, w, h, p) {
         const rc = sbox.getBoundingClientRect();
         const px = x0 + (e.clientX - rc.left) / rc.width * (x1 - x0), py = (e.clientY - rc.top) / rc.height * r.dh;
         setMode('sbs');
-        const ptPerPx = 72 / r.D, el = panes[0].el;
+        const ptPerPx = 72 / r.D, el = viewEl();
         sbsSet(px * ptPerPx, py * ptPerPx, Math.max(sbsFitZ(), el.clientHeight / r.hPt * 0.95) * 2);
       });
       wrap.appendChild(sbox);
@@ -1448,7 +1474,7 @@ function findRegions(removed, added, w, h, p) {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       if (!state.result) return;
-      if (state.mode === 'strip') buildStrips(); else if (state.mode === 'sbs') sbsUpdate();
+      if (state.mode === 'strip') buildStrips(); else if (state.mode === 'sbs' || state.mode === 'free') sbsUpdate();
     }, 200);
   });
   for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => setMode(b.dataset.mode);
@@ -1456,17 +1482,19 @@ function findRegions(removed, added, w, h, p) {
   // ---------- 左右に並べて比較 ----------
   // 旧版・新版を同じ位置・同じ倍率で並べる。表示している範囲だけを画面の解像度で描き直すので、
   // どれだけ拡大しても線や文字がにじまない。操作中は直前の絵を拡大・移動して見せ、止まったら描き直す
-  const panes = [['pvOld', 'old'], ['pvNew', 'neu']].map(([id, key]) => {
+  const panes = [['pvOld', 'old'], ['pvNew', 'neu'], ['pvOver', 'over']].map(([id, key]) => {
     const el = $(id);
     return { el, key, canvas: el.querySelector('canvas'), boxes: el.querySelector('.boxes'), svg: el.querySelector('svg.annots'), pov: el.querySelector('.pov'), rv: null, task: null };
   });
   const PT_PER_MM = 72 / MM, ZOOM_100 = 96 / 72, ZMAX = 2400 / 72;
+  // いま表示している枠（左右比較なら旧版の枠、重ね表示なら重ねた枠）
+  const viewEl = () => (panes.find((p) => p.el.clientWidth > 0) || panes[0]).el;
   function sbsFitZ() {
-    const r = state.result, el = panes[0].el;
+    const r = state.result, el = viewEl();
     return Math.min(el.clientWidth / r.wPt, el.clientHeight / r.hPt) * 0.98;
   }
   function sbsHome() {
-    const r = state.result, el = panes[0].el;
+    const r = state.result, el = viewEl();
     if (r.long) {   // 横長の図面は高さを合わせて左端から
       const z = el.clientHeight / r.hPt * 0.95;
       sbsSet(el.clientWidth / 2 / z, r.hPt / 2, z);
@@ -1479,7 +1507,7 @@ function findRegions(removed, added, w, h, p) {
     sbsUpdate();
   }
   function sbsFocus(g) {
-    const r = state.result, el = panes[0].el, k = 72 / r.D;
+    const r = state.result, el = viewEl(), k = 72 / r.D;
     const w = Math.max(g.w * k, 2 * PT_PER_MM), h = Math.max(g.h * k, 2 * PT_PER_MM);
     const z = Math.max(sbsFitZ(), Math.min(16, el.clientWidth / (w * 5), el.clientHeight / (h * 5)));
     sbsSet((g.x + g.w / 2) * k, (g.y + g.h / 2) * k, z);
@@ -1534,10 +1562,12 @@ function findRegions(removed, added, w, h, p) {
     p.svg.setAttribute('width', W); p.svg.setAttribute('height', H);
     if (!$('showAnnots').checked) { p.svg.innerHTML = ''; return; }
     const f = (x, y) => [(x - v.cx) * v.z + W / 2, (y - v.cy) * v.z + H / 2];
-    p.svg.innerHTML = p.key === 'old' ? annotSvg(r.annotsOld, null, f, v.z) : annotSvg(r.annotsNew, r.Tpt, f, v.z);
+    p.svg.innerHTML = p.key === 'old' ? annotSvg(r.annotsOld, null, f, v.z)
+      : p.key === 'neu' ? annotSvg(r.annotsNew, r.Tpt, f, v.z)
+      : annotSvg(r.annotsOld, null, f, v.z) + annotSvg(r.annotsNew, r.Tpt, f, v.z);
   }
   $('showAnnots').addEventListener('change', () => {
-    if (state.mode === 'sbs') for (const p of panes) drawPaneAnnots(p);
+    if (state.mode === 'sbs' || state.mode === 'free') for (const p of panes) drawPaneAnnots(p);
     drawDetail();
   });
   function drawPaneBoxes(p) {
@@ -1550,7 +1580,31 @@ function findRegions(removed, added, w, h, p) {
     });
     p.boxes.innerHTML = html;
   }
+  // 重ね表示：表示している範囲の旧版・新版を画面の解像度で描き、その場で差分を色分けする
+  async function renderOver(p) {
+    const r = state.result; if (!r || !state.sv) return;
+    const v = { ...state.sv }, W = p.el.clientWidth, H = p.el.clientHeight; if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1, s = v.z * dpr, cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+    const seq = (p.seq = (p.seq || 0) + 1);
+    p.el.classList.add('busy');
+    const ox = v.cx * s - cw / 2, oy = v.cy * s - ch / 2;
+    const [ro, rn] = await Promise.all([renderRect(state.old, r.page, s, ox, oy, cw, ch),
+      renderRect(state.neu, r.page, s, ox, oy, cw, ch, r.Tpt ? scaleT(r.Tpt, s) : null)]);
+    if (seq !== p.seq || state.result !== r) { ro.cv.width = rn.cv.width = 0; return; }
+    const a = grayOf(ro.ctx, cw, ch).gray, b = grayOf(rn.ctx, cw, ch).gray;
+    ro.cv.width = rn.cv.width = 0;
+    const dp = { ...clipParams(r, s, r.T.identity), emph: Math.max(1, Math.round(dpr)), gray: 175 };
+    const res = await call({ cmd: 'tile', oldG: a, newG: b, w: cw, h: ch, core: { x: 0, y: 0, w: cw, h: ch }, k: 1, p: dp, wantRGBA: true }, [a.buffer, b.buffer]);
+    if (seq !== p.seq || state.result !== r) return;
+    p.el.classList.remove('busy');
+    p.canvas.width = cw; p.canvas.height = ch;
+    p.canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(res.rgba), cw, ch), 0, 0);
+    p.canvas.style.width = `${W}px`; p.canvas.style.height = `${H}px`;
+    p.rv = { ...v, W, H };
+    applyPreview(p);
+  }
   async function renderPane(p) {
+    if (p.key === 'over') return renderOver(p);
     const r = state.result; if (!r || !state.sv) return;
     const v = { ...state.sv };
     const W = p.el.clientWidth, H = p.el.clientHeight; if (!W || !H) return;
@@ -1663,9 +1717,9 @@ function findRegions(removed, added, w, h, p) {
     vpEl.scrollLeft = (g.x + g.w / 2) * z - vpEl.clientWidth / 2;
     vpEl.scrollTop = (g.y + g.h / 2) * z - vpEl.clientHeight / 2;
   }
-  $('zoomFit').onclick = () => { if (state.mode === 'sbs') sbsHome(); else freeFit(); };
+  $('zoomFit').onclick = () => { if (state.mode === 'sbs' || state.mode === 'free') sbsHome(); else freeFit(); };
   const zoomBy = (f) => {
-    if (state.mode === 'sbs') { const v = state.sv; sbsSet(v.cx, v.cy, v.z * f); } else setZoom(state.zoom * f);
+    if (state.mode === 'sbs' || state.mode === 'free') { const v = state.sv; sbsSet(v.cx, v.cy, v.z * f); } else setZoom(state.zoom * f);
   };
   $('zoomIn').onclick = () => zoomBy(1.5);
   $('zoomOut').onclick = () => zoomBy(1 / 1.5);
@@ -1681,6 +1735,162 @@ function findRegions(removed, added, w, h, p) {
   const endDrag = () => { drag = null; vpEl.classList.remove('drag'); };
   vpEl.addEventListener('pointerup', endDrag); vpEl.addEventListener('pointercancel', endDrag);
 
+  // ---------- 範囲を高解像度で描き直して比べる（拡大図・移動したブロック・PDF 出力で共用） ----------
+  // clip: 旧版ページ上の範囲 [pt]。Tn: 新版の pt → 旧版の pt への変換（null ならそのまま重ねる）
+  function detailScale(cw, ch) { return Math.min(2400 / 72, 2000 / Math.max(cw, ch), Math.sqrt(8e6 / Math.max(1, cw * ch))); }
+  function clipParams(r, Sd, exact) {
+    if (r.kind === 'cad') {
+      const tol = exact ? 1 : Math.max(1, Math.round(0.1 / MM * Sd * 72));
+      return { ...r.dp, tol, openK: 0, minArea: exact ? 4 : Math.max(4, tol * tol), emph: 1, gray: 160 };
+    }
+    const q = Sd / r.S;
+    return { ...r.dp, tol: Math.max(r.dp.tol ? 1 : 0, Math.round(r.dp.tol * q)), openK: Math.round(r.dp.openK * q),
+      minArea: Math.max(1, Math.round(r.dp.minArea * q * q)), emph: 1, gray: 160 };
+  }
+  async function clipDiff(r, oldPage, newPage, clip, Tn, exact, keep) {
+    const cw = clip.x1 - clip.x0, ch = clip.y1 - clip.y0;
+    const Sd = detailScale(cw, ch), ox = clip.x0 * Sd, oy = clip.y0 * Sd;
+    const w = Math.max(1, Math.round(cw * Sd)), h = Math.max(1, Math.round(ch * Sd));
+    const [ro, rn] = await Promise.all([renderRect(state.old, oldPage, Sd, ox, oy, w, h),
+      renderRect(state.neu, newPage, Sd, ox, oy, w, h, Tn ? scaleT(Tn, Sd) : null)]);
+    const a = grayOf(ro.ctx, w, h, keep), b = grayOf(rn.ctx, w, h, keep);
+    ro.cv.width = rn.cv.width = 0;
+    const dp = clipParams(r, Sd, exact);
+    const t = await call({ cmd: 'tile', oldG: a.gray, newG: b.gray, w, h, core: { x: 0, y: 0, w, h }, k: 1, p: dp }, [a.gray.buffer, b.gray.buffer]);
+    const fl = new Uint8Array(t.flags);
+    const fin = await call({ cmd: 'finish', flags: fl, w, h,
+      p: { cluster: Math.max(4, Math.round(2 / MM * 72 * Sd)), pad: Math.max(2, Math.round(0.5 / MM * 72 * Sd)), emph: 1, gray: 160 } }, [fl.buffer]);
+    return { Sd, ox, oy, w, h, regions: fin.regions, rgba: fin.rgba, oldRGBA: a.rgba, newRGBA: b.rgba };
+  }
+  const regionPt = (r, g) => { const k = 72 / r.D; return { x0: g.x * k, y0: g.y * k, x1: (g.x + g.w) * k, y1: (g.y + g.h) * k }; };
+  const padClip = (r, b, pad) => ({ x0: Math.max(0, b.x0 - pad), y0: Math.max(0, b.y0 - pad), x1: Math.min(r.wPt, b.x1 + pad), y1: Math.min(r.hPt, b.y1 + pad) });
+  // 旧版の pt → 新版の pt（toOldPt の逆）
+  function toNewPt(T, x, y) {
+    if (!T) return [x, y];
+    const c = Math.cos(-T.th), s = Math.sin(-T.th), dx = (x - T.cx - T.tx) / T.sc, dy = (y - T.cy - T.ty) / T.sc;
+    return [c * dx - s * dy + T.cx, s * dx + c * dy + T.cy];
+  }
+
+  // ---------- ページをまたいで移動したブロック（結線図など）を探す ----------
+  // 「削除だけ」の箇所と「追加だけ」の箇所のうち、中の文字と形がよく似た組を「移動」とみなし、
+  // 両方を重ね合わせて、ブロックの中だけで違いを調べる
+  function blockItems(r, g, side) {
+    const b = regionPt(r, g), inside = ([x, y]) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
+    if (side === 'old') return (r.itemsOld || []).filter((t) => inside(cen(t)));
+    return (r.itemsNew || []).filter((t) => inside(toOldPt(r.Tpt, ...cen(t))));
+  }
+  function shapeGrid(f, r, g, bit) {
+    const N = 24; let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+    for (let y = g.y; y < g.y + g.h; y++) for (let x = g.x; x < g.x + g.w; x++)
+      if (f[y * r.dw + x] & bit) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < 0) return null;
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, grid = new Float32Array(N * N);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++)
+      if (f[y * r.dw + x] & bit) grid[(((y - y0) * N / bh) | 0) * N + (((x - x0) * N / bw) | 0)] = 1;
+    return { grid, w: bw * MM / r.D, h: bh * MM / r.D };
+  }
+  function shapeSim(a, b) {
+    if (!a || !b) return 0;
+    let d = 0, na = 0, nb = 0;
+    for (let i = 0; i < a.grid.length; i++) { d += a.grid[i] * b.grid[i]; na += a.grid[i]; nb += b.grid[i]; }
+    const cos = na && nb ? d / Math.sqrt(na * nb) : 0;
+    const size = Math.min(a.w, b.w) / Math.max(a.w, b.w) * Math.min(a.h, b.h) / Math.max(a.h, b.h);
+    return cos * Math.sqrt(size);
+  }
+  function textSim(a, b) {   // 文字列の多重集合の重なり（0〜1）
+    if (!a.length || !b.length) return 0;
+    const m = new Map(); for (const t of a) m.set(t.text, (m.get(t.text) || 0) + 1);
+    let inter = 0; for (const t of b) { const c = m.get(t.text) || 0; if (c) { inter++; m.set(t.text, c - 1); } }
+    return inter / (a.length + b.length - inter);
+  }
+  // ブロックの移動量（pt）：両方に 1 回だけ出てくる文字列の位置の差の中央値
+  function blockDelta(ia, ib) {
+    const uniq = (items) => { const m = new Map(); for (const t of items) m.set(t.text, m.has(t.text) ? null : t); return m; };
+    const ua = uniq(ia), ub = uniq(ib), dx = [], dy = [];
+    for (const [t, a] of ua) { const b = ub.get(t); if (a && b) { const [ax, ay] = cen(a), [bx, by] = cen(b); dx.push(bx - ax); dy.push(by - ay); } }
+    if (dx.length < 3) return null;
+    const med = (v) => [...v].sort((p, q) => p - q)[v.length >> 1];
+    const mx = med(dx), my = med(dy);
+    const ok = dx.filter((v, i) => Math.abs(v - mx) < 1 && Math.abs(dy[i] - my) < 1).length;
+    return ok >= Math.max(3, dx.length * 0.6) ? { dx: mx, dy: my } : null;
+  }
+  const isCand = (r, g, side) => {
+    const wmm = g.w * MM / r.D, hmm = g.h * MM / r.D;
+    if (g.move || wmm * hmm < 40 || Math.min(wmm, hmm) < 4) return false;
+    return side === 'rem' ? g.removed > 0 && g.added * 4 <= g.removed : g.added > 0 && g.removed * 4 <= g.added;
+  };
+  async function compareBlocks(pair, keep) {
+    const A = pair.a, pd = 3 * 72 / MM;
+    const clip = padClip(A.r, regionPt(A.r, A.g), pd);
+    return clipDiff(A.r, A.r.page, pair.b.r.page, clip, pair.Tn, pair.exact, keep);
+  }
+  async function detectMoves(prog) {
+    const done = [...state.results.values()].filter((r) => !r.error);
+    const cands = { rem: [], add: [] };
+    for (const r of done) {
+      if (!r.regions.some((g) => isCand(r, g, 'rem') || isCand(r, g, 'add'))) continue;
+      const f = unrle(r.flagsRLE, r.dw * r.dh);
+      r.regions.forEach((g, idx) => {
+        if (isCand(r, g, 'rem')) cands.rem.push({ r, g, idx, shape: shapeGrid(f, r, g, 4), items: blockItems(r, g, 'old') });
+        if (isCand(r, g, 'add')) cands.add.push({ r, g, idx, shape: shapeGrid(f, r, g, 2), items: blockItems(r, g, 'new') });
+      });
+    }
+    const scored = [];
+    for (const a of cands.rem) for (const b of cands.add) {
+      if (a.r === b.r) {   // 同じページの同じ場所は移動ではない
+        const p = regionPt(a.r, a.g), q = regionPt(b.r, b.g);
+        if (p.x0 < q.x1 && q.x0 < p.x1 && p.y0 < q.y1 && q.y0 < p.y1) continue;
+      }
+      const ss = shapeSim(a.shape, b.shape);
+      const ts = a.items.length >= 3 && b.items.length >= 3 ? textSim(a.items, b.items) : -1;
+      // 文字がある図面は文字と形で判定。文字がなければ形だけになるので、より厳しく（80% 以上）判定する
+      const score = ts >= 0 ? 0.6 * ts + 0.4 * ss : 0.9 * ss;
+      if (score >= (ts >= 0 ? 0.5 : 0.8)) scored.push({ a, b, score, byShape: ts < 0 });
+    }
+    scored.sort((p, q) => q.score - p.score);
+    const used = new Set(), pairs = [];
+    for (const c of scored) {
+      const ka = `${c.a.r.page}:${c.a.idx}`, kb = `${c.b.r.page}:${c.b.idx}`;
+      if (used.has('a' + ka) || used.has('b' + kb)) continue;
+      used.add('a' + ka); used.add('b' + kb); pairs.push(c);
+    }
+    for (let i = 0; i < pairs.length; i++) {
+      const pr = pairs[i], A = pr.a, B = pr.b;
+      prog(`移動したブロックの中を比べています… ${i + 1} / ${pairs.length}`, 96 + 4 * i / pairs.length);
+      // 移動量は、中の文字の位置の差から求める（文字が少なければ、箇所の中心どうしの差）
+      const itemsBnew = (B.r.itemsNew || []).filter((t) => B.items.includes(t));
+      let d = blockDelta(A.items, itemsBnew), exact = !!d;
+      if (!d) {
+        const pa = regionPt(A.r, A.g), pb = regionPt(B.r, B.g);
+        const [bx, by] = toNewPt(B.r.Tpt, (pb.x0 + pb.x1) / 2, (pb.y0 + pb.y1) / 2);
+        d = { dx: bx - (pa.x0 + pa.x1) / 2, dy: by - (pa.y0 + pa.y1) / 2 };
+      }
+      const pair = { a: A, b: B, score: pr.score, byShape: pr.byShape, Tn: { identity: false, th: 0, sc: 1, cx: 0, cy: 0, tx: -d.dx, ty: -d.dy }, exact };
+      let inner = null;
+      try { inner = await compareBlocks(pair, false); } catch (e) { console.error(e); }
+      // ブロック内の文字の違い
+      const moved = itemsBnew.map((t) => ({ text: t.text, x0: t.x0 - d.dx, y0: t.y0 - d.dy, x1: t.x1 - d.dx, y1: t.y1 - d.dy }));
+      const tdiff = textDiff(A.items, moved, { identity: true }).map((c) => c.desc);
+      // ブロックの外（周りの図）の違いは数えない
+      const ra = regionPt(A.r, A.g);
+      const n = inner ? inner.regions.filter((q) => {
+        const cx = (q.x + q.w / 2) / inner.Sd + inner.ox / inner.Sd, cy = (q.y + q.h / 2) / inner.Sd + inner.oy / inner.Sd;
+        return cx >= ra.x0 && cx <= ra.x1 && cy >= ra.y0 && cy <= ra.y1;
+      }).length : 0;
+      pair.inner = { n, tdiff };
+      const pct = `${Math.round(pr.score * 100)}%${pr.byShape ? '・形が類似' : ''}`, mm = (r, v) => (v * MM / r.D).toFixed(0);
+      const innerNote = n || tdiff.length
+        ? `ブロック内の変更：${Math.max(n, tdiff.length)} か所${tdiff.length ? `（${tdiff.slice(0, 4).join(' / ')}${tdiff.length > 4 ? ' ほか' : ''}）` : ''}`
+        : 'ブロック内の変更：なし';
+      const keep = (g) => g.notes.filter((x) => !/^(文字削除|文字追加|位置変更)/.test(x));
+      A.g.move = { role: 'from', other: { page: B.r.page, idx: B.idx }, pair };
+      B.g.move = { role: 'to', other: { page: A.r.page, idx: A.idx }, pair };
+      A.g.notes = [`移動の可能性：新版 ${B.r.page} ページ（${mm(B.r, B.g.x)}, ${mm(B.r, B.g.y)} mm）に類似内容あり（類似度 ${pct}）`, innerNote, ...keep(A.g)];
+      B.g.notes = [`旧版 ${A.r.page} ページ（${mm(A.r, A.g.x)}, ${mm(A.r, A.g.y)} mm）と類似内容あり（類似度 ${pct}）`, innerNote, ...keep(B.g)];
+    }
+    return pairs.length;
+  }
+
   // ---------- 拡大図（変更箇所を高解像度で描き直す） ----------
   let detailSeq = 0;
   async function openDetail(i) {
@@ -1689,48 +1899,43 @@ function findRegions(removed, added, w, h, p) {
     for (const x of $('list').querySelectorAll('tr.sel')) x.classList.remove('sel');
     for (const x of $('list').querySelectorAll(`tr[data-i="${i}"]`)) x.classList.add('sel');
     for (const x of document.querySelectorAll('#overlay .ob, #strips .ob')) x.classList.toggle('sel', +x.dataset.i === i);
-    if (state.mode === 'sbs') sbsFocus(g);
-    else if (state.mode === 'free') focusRegion(g);
+    if (state.mode === 'sbs' || state.mode === 'free') sbsFocus(g);
     const [, kt] = kindOf(g), mm = (v) => (v * MM / r.D).toFixed(1);
-    $('dTitle').textContent = `変更箇所 ${i + 1}　${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${mm(g.w)}×${mm(g.h)} mm`;
+    const mv = g.move && g.move.pair;
+    $('dTitle').textContent = mv
+      ? `変更箇所 ${i + 1}　ブロックの移動　旧版 ${mv.a.r.page} ページ → 新版 ${mv.b.r.page} ページ（類似度 ${Math.round(mv.score * 100)}%）`
+      : `変更箇所 ${i + 1}　${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${mm(g.w)}×${mm(g.h)} mm`;
     $('dNote').textContent = g.notes.length ? `内容: ${g.notes.join(' / ')}` : '';
     $('detail').classList.add('on');
     $('dPrev').disabled = i <= 0; $('dNext').disabled = i >= r.regions.length - 1;
     const dc = $('dCanvas'); dc.width = 1; dc.height = 1;
-    $('dView').dataset.busy = '1';
     const seq = ++detailSeq;
     const busy = document.createElement('div'); busy.className = 'dbusy'; busy.textContent = '高解像度で描き直しています…';
     $('dView').prepend(busy);
     try {
-      // 解析解像度の画素に戻して余白を付け、長辺 2000px・最大 2400dpi・800万画素に収まる倍率で描く
-      const x0 = g.x * r.k, y0 = g.y * r.k, x1 = (g.x + g.w) * r.k, y1 = (g.y + g.h) * r.k;
-      const pad = Math.max(0.6 * Math.max(x1 - x0, y1 - y0), 3 / MM * r.dpi);
-      const cx0 = Math.max(0, Math.floor(x0 - pad)), cy0 = Math.max(0, Math.floor(y0 - pad));
-      const cx1 = Math.min(r.W, Math.ceil(x1 + pad)), cy1 = Math.min(r.H, Math.ceil(y1 + pad));
-      const rr = Math.min(2400 / r.dpi, 2000 / Math.max(cx1 - cx0, cy1 - cy0), Math.sqrt(8e6 / ((cx1 - cx0) * (cy1 - cy0))));
-      const Sd = r.S * rr, ox = cx0 * rr, oy = cy0 * rr;
-      const w = Math.max(1, Math.round((cx1 - cx0) * rr)), h = Math.max(1, Math.round((cy1 - cy0) * rr));
-      const [ro, rn] = await Promise.all([renderRect(state.old, r.page, Sd, ox, oy, w, h),
-        renderRect(state.neu, r.page, Sd, ox, oy, w, h, r.T.identity ? null : scaleT(r.T, rr))]);
-      const a = grayOf(ro.ctx, w, h, true), b = grayOf(rn.ctx, w, h, true);
-      ro.cv.width = rn.cv.width = 0;
-      let dp;
-      if (r.kind === 'cad') {
-        const tol = r.T.identity ? 1 : Math.max(1, Math.round(0.1 / MM * Sd * 72));
-        dp = { ...r.dp, tol, minArea: r.T.identity ? 4 : Math.max(4, tol * tol), emph: 1, gray: 160 };
+      let res, box, annOld, annNew, Tn;
+      if (mv) {
+        // 移動したブロック：旧版の元の位置と、新版の移動先を重ねて、ブロックの中の違いだけを見る
+        res = await compareBlocks(mv, true);
+        const b = regionPt(mv.a.r, mv.a.g);
+        box = [b.x0 * res.Sd - res.ox, b.y0 * res.Sd - res.oy, (b.x1 - b.x0) * res.Sd, (b.y1 - b.y0) * res.Sd];
+        annOld = mv.a.r.annotsOld; annNew = mv.b.r.annotsNew; Tn = mv.Tn;
       } else {
-        dp = { ...r.dp, tol: Math.max(r.dp.tol ? 1 : 0, Math.round(r.dp.tol * rr)), openK: Math.round(r.dp.openK * rr),
-          minArea: Math.max(1, Math.round(r.dp.minArea * rr * rr)), emph: 1, gray: 160 };
+        const b = regionPt(r, g), pad = Math.max(0.6 * Math.max(b.x1 - b.x0, b.y1 - b.y0), 3 * 72 / MM);
+        res = await clipDiff(r, r.page, r.page, padClip(r, b, pad), r.Tpt, r.T.identity, true);
+        box = [b.x0 * res.Sd - res.ox, b.y0 * res.Sd - res.oy, (b.x1 - b.x0) * res.Sd, (b.y1 - b.y0) * res.Sd];
+        annOld = r.annotsOld; annNew = r.annotsNew; Tn = r.Tpt;
       }
-      const res = await call({ cmd: 'tile', oldG: a.gray, newG: b.gray, w, h, core: { x: 0, y: 0, w, h }, k: 1, p: dp, wantRGBA: true }, [a.gray.buffer, b.gray.buffer]);
       if (seq !== detailSeq) return;
-      const box = [x0 * rr - ox, y0 * rr - oy, (x1 - x0) * rr, (y1 - y0) * rr];
-      state.dimgs = { w, h, box, Sd, ox, oy, diff: new ImageData(new Uint8ClampedArray(res.rgba), w, h), old: new ImageData(a.rgba, w, h), new: new ImageData(b.rgba, w, h) };
+      const { w, h } = res;
+      state.dimgs = { w, h, box, Sd: res.Sd, ox: res.ox, oy: res.oy, annOld, annNew, Tn,
+        diff: new ImageData(new Uint8ClampedArray(res.rgba), w, h), old: new ImageData(res.oldRGBA, w, h), new: new ImageData(res.newRGBA, w, h) };
       drawDetail();
     } catch (e) {
+      console.error(e);
       if (seq === detailSeq) $('dNote').textContent = `拡大図を作れませんでした: ${e.message || e}`;
     } finally { busy.remove(); }
-    if (seq === detailSeq) $('detail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    // 一覧から選んでも画面は下へスクロールしない（拡大図はページ下部で更新される）
   }
   function drawDetail() {
     const d = state.dimgs; if (!d) return;
@@ -1739,8 +1944,8 @@ function findRegions(removed, added, w, h, p) {
     ctx.putImageData(d[state.dmode], 0, 0);
     if ($('showAnnots').checked) {
       // 注記を自前で描き足す（旧版の画面は旧版の注記、新版は新版の注記、差分は両方）
-      const r = state.result, f = (x, y) => [x * d.Sd - d.ox, y * d.Sd - d.oy];
-      const svg = (state.dmode !== 'new' ? annotSvg(r.annotsOld, null, f, d.Sd) : '') + (state.dmode !== 'old' ? annotSvg(r.annotsNew, r.Tpt, f, d.Sd) : '');
+      const f = (x, y) => [x * d.Sd - d.ox, y * d.Sd - d.oy];
+      const svg = (state.dmode !== 'new' ? annotSvg(d.annOld, null, f, d.Sd) : '') + (state.dmode !== 'old' ? annotSvg(d.annNew, d.Tn, f, d.Sd) : '');
       if (svg) {
         const img = new Image();
         img.onload = () => { if (state.dimgs === d) { ctx.drawImage(img, 0, 0); ctx.strokeStyle = '#ff9600'; ctx.lineWidth = Math.max(2, d.w / 500); ctx.strokeRect(...d.box); } };
@@ -1809,6 +2014,244 @@ function findRegions(removed, added, w, h, p) {
     const name = all.length > 1 ? `差分_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}_全ページ` : baseName();
     download(new Blob(['\ufeff' + rows.map((x) => x.join(',')).join('\r\n')], { type: 'text/csv' }), `${name}.csv`);
   };
+
+  // ---------- 差分レポート（PDF） ----------
+  // 1) 一覧 2) ページごとの全体図（差分を色分けした画像＋番号付きの枠）3) 変更箇所ごとの拡大図
+  // 拡大図の「旧版」「新版」は元の PDF のベクターをそのまま切り抜いて貼るので、いくら拡大してもにじまない
+  let pdfLibReady = null;
+  function loadPdfLib() {
+    if (window.PDFLib) return Promise.resolve();
+    if (!pdfLibReady) pdfLibReady = new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = 'vendor/pdf-lib-1.17.1/pdf-lib.min.js';
+      sc.onload = res; sc.onerror = () => { pdfLibReady = null; rej(new Error('PDF作成用のライブラリを読み込めませんでした')); };
+      document.head.appendChild(sc);
+    });
+    return pdfLibReady;
+  }
+  // 行列 [a b c d e f]（x' = a x + c y + e, y' = b x + d y + f）の合成：A∘B
+  const mul = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3],
+    A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+  const tMat = (T) => {
+    if (!T) return [1, 0, 0, 1, 0, 0];
+    const c = Math.cos(T.th) * T.sc, s = Math.sin(T.th) * T.sc;
+    return [c, s, -s, c, -(c * T.cx - s * T.cy) + T.cx + T.tx, -(s * T.cx + c * T.cy) + T.cy + T.ty];
+  };
+  const ORANGE = () => PDFLib.rgb(1, 0.59, 0);
+  async function canvasPng(out, canvas) {
+    const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    return out.embedPng(await blob.arrayBuffer());
+  }
+  async function rgbaPng(out, rgba, w, h) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    const img = await canvasPng(out, c); c.width = 0; return img;
+  }
+  // 日本語の文字は画面のフォントで画像にして貼る（PDF に日本語フォントを埋め込まずに済む）
+  const FONT = 'system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif';
+  async function textPng(out, lines, widthPt) {
+    const S = 3, c = document.createElement('canvas'), ctx = c.getContext('2d'), rows = [];
+    for (const ln of lines) {
+      ctx.font = `${ln.bold ? 'bold ' : ''}${ln.size * S}px ${FONT}`;
+      let cur = '';
+      for (const ch of ln.text) {
+        if (cur && ctx.measureText(cur + ch).width > widthPt * S) { rows.push({ ...ln, text: cur }); cur = ch; } else cur += ch;
+      }
+      rows.push({ ...ln, text: cur });
+    }
+    const hPt = rows.reduce((a, r) => a + r.size * 1.45, 0) + 2;
+    c.width = Math.ceil(widthPt * S); c.height = Math.ceil(hPt * S);
+    let y = 0;
+    for (const r of rows) {
+      ctx.font = `${r.bold ? 'bold ' : ''}${r.size * S}px ${FONT}`; ctx.fillStyle = r.color || '#1c2128'; ctx.textBaseline = 'top';
+      ctx.fillText(r.text, 0, (y + r.size * 0.2) * S); y += r.size * 1.45;
+    }
+    const img = await canvasPng(out, c); c.width = 0;
+    return { img, w: widthPt, h: hPt };
+  }
+  const drawImg = (page, im, x, yTop) => { page.drawImage(im.img, { x, y: yTop - im.h, width: im.w, height: im.h }); return im.h; };
+  // 元の図面ページを（注記を除く図面本体だけ）1 回だけ取り込み、使い回す
+  async function getEmb(ctx, which, pageNo) {
+    const key = which + pageNo; if (ctx.emb.has(key)) return ctx.emb.get(key);
+    let e = null;
+    try {
+      const src = which === 'old' ? ctx.srcOld : ctx.srcNew;
+      if (src) {
+        const pg = src.getPage(pageNo - 1), mb = pg.getMediaBox();
+        const em = await ctx.out.embedPage(pg, { left: mb.x, bottom: mb.y, right: mb.x + mb.width, top: mb.y + mb.height });
+        const pj = await (which === 'old' ? state.old : state.neu).getPage(pageNo);
+        e = { em, lb: [mb.x, mb.y], V: pj.getViewport({ scale: 1 }).transform };
+      }
+    } catch (err) { console.error(err); }
+    ctx.emb.set(key, e); return e;
+  }
+  // 図面上の範囲 clip（旧版の pt）を、枠 box（PDF 座標・左下原点）に合わせて置くための変換
+  const fitClip = (clip, box) => {
+    const cw = clip.x1 - clip.x0, ch = clip.y1 - clip.y0, s = Math.min(box.w / cw, box.h / ch);
+    const offX = (box.w - cw * s) / 2, offY = (box.h - ch * s) / 2;
+    return { s, map: (x, y) => [box.x + offX + s * (x - clip.x0), box.y + box.h - offY - s * (y - clip.y0)],
+      P: [s, 0, 0, -s, box.x + offX - s * clip.x0, box.y + box.h - offY + s * clip.y0], cw, ch, offX, offY };
+  };
+  function drawVectorClip(page, e, f, box, Tn) {
+    const L = PDFLib, M = mul(mul(mul(f.P, tMat(Tn)), e.V), [1, 0, 0, 1, e.lb[0], e.lb[1]]);
+    page.pushOperators(L.pushGraphicsState(), L.rectangle(box.x, box.y, box.w, box.h), L.clip(), L.endPath(), L.concatTransformationMatrix(...M));
+    page.drawPage(e.em, { x: 0, y: 0 });
+    page.pushOperators(L.popGraphicsState());
+  }
+  const parseRgb = (s) => { const m = /rgb\((\d+),(\d+),(\d+)\)/.exec(s || ''); return m ? PDFLib.rgb(m[1] / 255, m[2] / 255, m[3] / 255) : PDFLib.rgb(0.88, 0, 0.48); };
+  function drawAnnots(page, list, Tn, map, s) {
+    if (!$('showAnnots').checked) return;
+    for (const a of list || []) {
+      const g = a.geom || {}, color = parseRgb(g.color), lw = Math.max(0.6, (g.width || 1) * s);
+      if (g.ink) {
+        for (const line of g.ink) {
+          const pts = line.map(([x, y]) => map(...toOldPt(Tn, x, y)));
+          const ext = pts.reduce((m, q) => Math.max(m, Math.abs(q[0] - pts[0][0]), Math.abs(q[1] - pts[0][1])), 0);
+          if (pts.length === 1 || ext < 0.3) page.drawCircle({ x: pts[0][0], y: pts[0][1], size: Math.max(1.5, lw / 2), color });
+          else for (let i = 1; i < pts.length; i++) page.drawLine({ start: { x: pts[i - 1][0], y: pts[i - 1][1] }, end: { x: pts[i][0], y: pts[i][1] }, thickness: lw, color });
+        }
+      } else {
+        const [ax, ay] = map(...toOldPt(Tn, a.x0, a.y0)), [bx, by] = map(...toOldPt(Tn, a.x1, a.y1));
+        page.drawRectangle({ x: Math.min(ax, bx), y: Math.min(ay, by), width: Math.abs(bx - ax), height: Math.abs(by - ay), borderColor: color, borderWidth: 0.8, borderDashArray: [3, 2] });
+      }
+    }
+  }
+  async function overviewPage(ctx, r) {
+    const { out } = ctx, HEAD = 36, k = 72 / r.D;
+    const sc = Math.min(1, 14000 / Math.max(r.wPt, r.hPt + HEAD));   // PDF のページ寸法の上限（約 5m）に収める
+    const page = out.addPage([r.wPt * sc, (r.hPt + HEAD) * sc]);
+    const fl = unrle(r.flagsRLE, r.dw * r.dh);
+    const res = await call({ cmd: 'paint', flags: fl, w: r.dw, h: r.dh, p: { emph: Math.max(1, Math.round(r.D / 300)) } }, [fl.buffer]);
+    const full = new Uint8ClampedArray(res.rgba), T = 4096;
+    for (let ty = 0; ty < r.dh; ty += T) for (let tx = 0; tx < r.dw; tx += T) {
+      const tw = Math.min(T, r.dw - tx), th = Math.min(T, r.dh - ty), part = new Uint8ClampedArray(tw * th * 4);
+      for (let y = 0; y < th; y++) part.set(full.subarray(((ty + y) * r.dw + tx) * 4, ((ty + y) * r.dw + tx + tw) * 4), y * tw * 4);
+      const img = await rgbaPng(out, part, tw, th);
+      page.drawImage(img, { x: tx * k * sc, y: (r.hPt - (ty + th) * k) * sc, width: tw * k * sc, height: th * k * sc });
+    }
+    const font = await ctx.font(), lw = Math.max(0.5, Math.min(r.wPt, r.hPt) / 400) * sc, fs = Math.max(5, Math.min(r.wPt, r.hPt) / 60) * sc;
+    r.regions.forEach((g, i) => {
+      const x = g.x * k * sc, y = (r.hPt - (g.y + g.h) * k) * sc, w = g.w * k * sc, h = g.h * k * sc;
+      page.drawRectangle({ x, y, width: w, height: h, borderColor: ORANGE(), borderWidth: lw });
+      const label = String(i + 1), tw = font.widthOfTextAtSize(label, fs);
+      page.drawRectangle({ x, y: y + h, width: tw + fs * 0.5, height: fs * 1.2, color: ORANGE() });
+      page.drawText(label, { x: x + fs * 0.25, y: y + h + fs * 0.25, size: fs, font, color: PDFLib.rgb(1, 1, 1) });
+    });
+    const head = await textPng(out, [{ text: `${r.page} ページ目　変更箇所 ${r.regions.length} 件　（赤＝削除　青＝追加　灰＝変更なし　橙の枠＝変更箇所）`, size: 14, bold: true }], Math.min(r.wPt * sc - 20, 900));
+    drawImg(page, head, 10, (r.hPt + HEAD) * sc - 8);
+  }
+  async function detailPage(ctx, r, g, i) {
+    const { out } = ctx, W = 842, H = 595, page = out.addPage([W, H]);
+    const mv = g.move && g.move.pair, [, kt] = kindOf(g), mmv = (v) => (v * MM / r.D).toFixed(1);
+    const title = mv ? `${r.page} ページ　変更箇所 ${i + 1}　ブロックの移動　旧版 ${mv.a.r.page} ページ → 新版 ${mv.b.r.page} ページ（類似度 ${Math.round(mv.score * 100)}%）`
+      : `${r.page} ページ　変更箇所 ${i + 1}　${kt}　位置 x=${mmv(g.x)}, y=${mmv(g.y)} mm　大きさ ${mmv(g.w)}×${mmv(g.h)} mm`;
+    const lines = [{ text: title, size: 12, bold: true }];
+    if (g.notes.length) lines.push({ text: `内容：${g.notes.slice(0, 8).join(' / ')}${g.notes.length > 8 ? ' ほか' : ''}`, size: 8.5, color: '#9a4a00' });
+    let top = H - 20 - drawImg(page, await textPng(out, lines, W - 56), 28, H - 20) - 6;
+    // 比べる範囲と、旧版・新版それぞれのページ・重ね方
+    let A = r, oldPage = r.page, newPage = r.page, Tn = r.Tpt, exact = r.T.identity, rect = regionPt(r, g), annOld = r.annotsOld, annNew = r.annotsNew;
+    if (mv) { A = mv.a.r; oldPage = mv.a.r.page; newPage = mv.b.r.page; Tn = mv.Tn; exact = mv.exact; rect = regionPt(mv.a.r, mv.a.g); annOld = mv.a.r.annotsOld; annNew = mv.b.r.annotsNew; }
+    const pad = mv ? 3 * 72 / MM : Math.max(0.6 * Math.max(rect.x1 - rect.x0, rect.y1 - rect.y0), 3 * 72 / MM);
+    const clip = padClip(A, rect, pad), cw = clip.x1 - clip.x0, ch = clip.y1 - clip.y0;
+    // CAD 図面は元のベクターを貼る。スキャン図面は、ページ全体の大きな画像を毎回取り込まないよう、切り抜いた高解像度画像を貼る
+    const vec = A.kind !== 'scan';
+    let eOld = vec ? await getEmb(ctx, 'old', oldPage) : null, eNew = vec ? await getEmb(ctx, 'new', newPage) : null;
+    if (!eOld || !eNew) eOld = eNew = null;
+    const res = await clipDiff(A, oldPage, newPage, clip, Tn, exact, !eOld);
+    // 横長の範囲は 3 段、それ以外は 3 列
+    const caps = ['差分（赤＝削除　青＝追加）', `旧版（変更前）${oldPage} ページ`, `新版（変更後）${newPage} ページ`], CAP = 14, GAP = 10, bottom = 22;
+    const boxes = [];
+    if (cw / ch >= 1.3) {
+      const bh = (top - bottom - 2 * GAP - 3 * CAP) / 3;
+      for (let j = 0; j < 3; j++) { const yTop = top - j * (bh + CAP + GAP); boxes.push({ x: 28, y: yTop - CAP - bh, w: W - 56, h: bh, capY: yTop }); }
+    } else {
+      const bw = (W - 56 - 2 * GAP) / 3, bh = top - bottom - CAP;
+      for (let j = 0; j < 3; j++) boxes.push({ x: 28 + j * (bw + GAP), y: bottom, w: bw, h: bh, capY: top });
+    }
+    const capImgs = await Promise.all(caps.map((t) => textPng(out, [{ text: t, size: 9, bold: true }], 300)));
+    for (let j = 0; j < 3; j++) {
+      const b = boxes[j], f = fitClip(clip, b);
+      drawImg(page, capImgs[j], b.x, b.capY);
+      page.drawRectangle({ x: b.x, y: b.y, width: b.w, height: b.h, borderColor: PDFLib.rgb(0.75, 0.75, 0.75), borderWidth: 0.5 });
+      if (j === 0) {
+        const img = await rgbaPng(out, res.rgba, res.w, res.h);
+        page.drawImage(img, { x: b.x + f.offX, y: b.y + b.h - f.offY - ch * f.s, width: cw * f.s, height: ch * f.s });
+        drawAnnots(page, annOld, null, f.map, f.s); drawAnnots(page, annNew, Tn, f.map, f.s);
+      } else {
+        const e = j === 1 ? eOld : eNew, T = j === 1 ? null : Tn;
+        if (e) drawVectorClip(page, e, f, b, T);
+        else {   // スキャン図面・取り込めない PDF は高解像度の画像
+          const img = await rgbaPng(out, j === 1 ? res.oldRGBA : res.newRGBA, res.w, res.h);
+          page.drawImage(img, { x: b.x + f.offX, y: b.y + b.h - f.offY - ch * f.s, width: cw * f.s, height: ch * f.s });
+        }
+        drawAnnots(page, j === 1 ? annOld : annNew, T, f.map, f.s);
+      }
+      const [x0, y0] = f.map(rect.x0, rect.y0), [x1, y1] = f.map(rect.x1, rect.y1);
+      page.drawRectangle({ x: x0, y: y1, width: x1 - x0, height: y0 - y1, borderColor: ORANGE(), borderWidth: 1.2 });
+    }
+  }
+  async function summaryPages(ctx, all) {
+    const { out } = ctx, W = 842, H = 595;
+    let page = out.addPage([W, H]), y = H - 30;
+    const put = async (lines) => {
+      const im = await textPng(out, lines, W - 60);
+      if (y - im.h < 24) { page = out.addPage([W, H]); y = H - 30; }
+      y -= drawImg(page, im, 30, y) + 2;
+    };
+    const total = all.reduce((a, r) => a + (r.regions ? r.regions.length : 0), 0);
+    const moves = all.reduce((a, r) => a + (r.regions || []).filter((g) => g.move && g.move.role === 'from').length, 0);
+    await put([{ text: '図面差分レポート', size: 20, bold: true },
+      { text: `旧版：${state.oldName}`, size: 10 }, { text: `新版：${state.newName}`, size: 10 },
+      { text: `作成：${new Date().toLocaleString('ja-JP')}　比較したページ：${all.length} ページ　変更箇所：合計 ${total} 件${moves ? `（うち移動 ${moves} 件）` : ''}`, size: 10 },
+      { text: '赤＝削除（旧版のみ）　青＝追加（新版のみ）　灰＝変更なし。拡大図の「旧版」「新版」は元の図面をそのまま貼っているので、拡大してもにじみません。', size: 9, color: '#5f6873' }]);
+    for (const r of all) {
+      y -= 6;
+      if (r.error) { await put([{ text: `${r.page} ページ：エラー（${r.error}）`, size: 11, bold: true, color: '#9b1c1c' }]); continue; }
+      await put([{ text: `${r.page} ページ：${r.regions.length ? `変更箇所 ${r.regions.length} 件` : '変更なし'}`, size: 12, bold: true }]);
+      const mm = (v) => (v * MM / r.D).toFixed(0);
+      for (let i = 0; i < r.regions.length; i++) {
+        const g = r.regions[i], [, kt] = kindOf(g);
+        await put([{ text: `${i + 1}．${kt}　位置 ${mm(g.x)}, ${mm(g.y)} mm　大きさ ${(g.w * MM / r.D).toFixed(1)}×${(g.h * MM / r.D).toFixed(1)} mm${g.notes.length ? `　${g.notes.slice(0, 4).join(' / ')}` : ''}`, size: 9 }]);
+      }
+    }
+  }
+  async function exportPdf() {
+    if (state.busy) { showWarn('比較が終わってから保存してください。'); return; }
+    const all = [...state.results.values()].sort((a, b) => a.page - b.page);
+    if (!all.length) return;
+    const btn = $('dlPdf'); btn.disabled = true;
+    state.busy = true;
+    try {
+      setProgress('PDF を作成しています…', 1);
+      await loadPdfLib();
+      const out = await PDFLib.PDFDocument.create();
+      const load = async (b) => { try { return b ? await PDFLib.PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false }) : null; } catch (e) { console.error(e); return null; } };
+      let fontP = null;
+      const ctx = { out, emb: new Map(), srcOld: await load(state.oldBytes), srcNew: await load(state.neuBytes),
+        font: () => (fontP = fontP || out.embedFont(PDFLib.StandardFonts.HelveticaBold)) };
+      await summaryPages(ctx, all);
+      const jobs = all.filter((r) => !r.error && r.regions.length);
+      const nDetail = Math.min(300, jobs.reduce((a, r) => a + r.regions.length, 0));
+      let done = 0;
+      for (const r of jobs) {
+        setProgress(`PDF を作成しています… ${r.page} ページの全体図`, 2 + 96 * done / Math.max(1, nDetail));
+        await overviewPage(ctx, r);
+        for (let i = 0; i < r.regions.length && done < 300; i++, done++) {
+          setProgress(`PDF を作成しています… 拡大図 ${done + 1} / ${nDetail}`, 2 + 96 * done / Math.max(1, nDetail));
+          await detailPage(ctx, r, r.regions[i], i);
+        }
+      }
+      if (done >= 300) showWarn('拡大図は先頭の 300 か所までにしました。');
+      setProgress('PDF を保存しています…', 99);
+      const bytes = await out.save();
+      const name = `差分レポート_${state.oldName.replace(/\.pdf$/i, '')}_vs_${state.newName.replace(/\.pdf$/i, '')}.pdf`;
+      download(new Blob([bytes], { type: 'application/pdf' }), name);
+    } catch (e) {
+      console.error(e); showErr(`PDF を作れませんでした: ${e.message || e}`);
+    } finally {
+      state.busy = false; btn.disabled = false; $('progress').classList.remove('on');
+    }
+  }
+  $('dlPdf').onclick = exportPdf;
 
   // ---------- ページ移動 ----------
   function setNavDisabled(d) {
