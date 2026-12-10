@@ -233,6 +233,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 .chip.added { background: var(--added); }
 .chip.changed { background: var(--changed); }
 .chip.moved { background: #0a8f6a; }
+.chip.recolor { background: #c800c8; }
 .pdfstat { font-size: 13px; color: var(--accent); font-weight: 700; }
 .pdfstat.err { color: var(--err-text); }
 .mvlink { font: inherit; font-size: 12px; margin-top: 4px; padding: 2px 8px; border-radius: 6px; cursor: pointer;
@@ -251,7 +252,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.7（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 2.8（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -364,6 +365,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
     <div class="legend" style="margin-bottom:12px">
       <span><span class="sw" style="background:var(--removed)"></span>削除（旧版のみ）</span>
       <span><span class="sw" style="background:var(--added)"></span>追加（新版のみ）</span>
+      <span><span class="sw" style="background:#c800c8"></span>色だけ変更</span>
       <span><span class="sw" style="background:#c8c8c8"></span>変更なし</span>
       <span><span class="sw" style="background:var(--box)"></span>変更箇所（番号）</span>
     </div>
@@ -392,7 +394,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
             <div class="pview" id="pvNew"><canvas></canvas><div class="pov"><svg class="annots"></svg><div class="cx"></div><div class="cy"></div><div class="boxes"></div></div><div class="pbusy">描画中…</div></div></div>
         </div>
         <div class="sbs over" id="over">
-          <div class="pane overp"><div class="ptitle"><b>重ねて表示</b><small>赤＝削除（旧版のみ）　青＝追加（新版のみ）　灰＝変更なし　／　表示の範囲を画面の解像度で比べ直します</small></div>
+          <div class="pane overp"><div class="ptitle"><b>重ねて表示</b><small>赤＝削除（旧版のみ）　青＝追加（新版のみ）　紫＝色だけ変更　灰＝変更なし　／　表示の範囲を画面の解像度で比べ直します</small></div>
             <div class="pview" id="pvOver"><canvas></canvas><div class="pov"><svg class="annots"></svg><div class="cx"></div><div class="cy"></div><div class="boxes"></div></div><div class="pbusy">描画中…</div></div></div>
         </div>
         <div class="sbsinfo" id="sbsInfo"></div>
@@ -557,20 +559,43 @@ function maxPool(m, w, h, f) {
   }
   return { m: out, w: sw, h: sh };
 }
-function diffMasks(oldG, newG, w, h, p) {
+function diffMasks(oldG, newG, w, h, p, oldC, newC) {
   const om = inkMask(oldG, w, h, p.blur, p.thrOld), nm = inkMask(newG, w, h, p.blur, p.thrNew);
   const od = dilate(om, w, h, p.tol), nd = dilate(nm, w, h, p.tol);
   let removed = new Uint8Array(w * h), added = new Uint8Array(w * h);
   for (let i = 0; i < removed.length; i++) { removed[i] = om[i] & (nd[i] ^ 1); added[i] = nm[i] & (od[i] ^ 1); }
   removed = removeSmall(openK(removed, w, h, p.openK), w, h, p.minArea);
   added = removeSmall(openK(added, w, h, p.openK), w, h, p.minArea);
-  return { om, nm, removed, added };
+  const recolor = oldC && newC ? colorDiff(om, nm, oldC, newC, w, h, Math.max(1, p.tol), p.minArea) : null;
+  return { om, nm, removed, added, recolor };
 }
-function colorize(inkm, removed, added, w, h, emph, gray = 200) {
+// 線の色だけの変更：旧版・新版の両方に線がある点で、色の分類（黒・赤・黄橙・緑・水色・青・紫）が違うもの。
+// 少しのズレで隣の別の色の線を拾わないよう、許容幅の中に同じ色の線があれば「変わっていない」とみなす
+function colorDiff(om, nm, co, cn, w, h, tol, minArea) {
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < om.length; i++) {
+    if (!(om[i] && nm[i])) continue;
+    const a = co[i], b = cn[i];
+    if (!a || !b || a === b) continue;
+    const x = i % w, y = (i - x) / w;
+    let same = false;
+    for (let dy = -tol; dy <= tol && !same; dy++) {
+      const yy = y + dy; if (yy < 0 || yy >= h) continue;
+      for (let dx = -tol; dx <= tol; dx++) {
+        const xx = x + dx; if (xx < 0 || xx >= w) continue;
+        if (cn[yy * w + xx] === a) { same = true; break; }
+      }
+    }
+    if (!same) out[i] = 1;
+  }
+  return removeSmall(out, w, h, Math.max(4, minArea));
+}
+function colorize(inkm, removed, added, w, h, emph, gray = 200, recolor = null) {
   const rgba = new Uint8ClampedArray(w * h * 4); rgba.fill(255);
-  const rv = dilate(removed, w, h, emph), av = dilate(added, w, h, emph);
+  const rv = dilate(removed, w, h, emph), av = dilate(added, w, h, emph), cv = recolor ? dilate(recolor, w, h, emph) : null;
   for (let i = 0, j = 0; i < inkm.length; i++, j += 4) {
-    if (av[i]) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
+    if (cv && cv[i]) { rgba[j] = 200; rgba[j + 1] = 0; rgba[j + 2] = 200; }   // 紫＝色だけの変更
+    else if (av[i]) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
     else if (rv[i]) { rgba[j] = 230; rgba[j + 1] = 0; rgba[j + 2] = 0; }
     else if (inkm[i]) { rgba[j] = gray; rgba[j + 1] = gray; rgba[j + 2] = gray; }
   }
@@ -682,10 +707,10 @@ function prepare(d) {
 //   bit0 = 線あり, bit1 = 追加, bit2 = 削除
 function tile(d) {
   const { oldG, newG, w, h, core, k, p } = d;
-  const { om, nm, removed, added } = diffMasks(oldG, newG, w, h, p);
+  const { om, nm, removed, added, recolor } = diffMasks(oldG, newG, w, h, p, d.oldC, d.newC);
   if (d.wantRGBA) {
     const inkm = new Uint8Array(w * h); for (let i = 0; i < inkm.length; i++) inkm[i] = om[i] | nm[i];
-    const rgba = colorize(inkm, removed, added, w, h, p.emph, p.gray || 200);
+    const rgba = colorize(inkm, removed, added, w, h, p.emph, p.gray || 200, recolor);
     post({ id: d.id, rgba: rgba.buffer, removed: count(removed), added: count(added) }, [rgba.buffer]);
     return;
   }
@@ -694,7 +719,7 @@ function tile(d) {
   for (let yy = 0; yy < core.h; yy++) {
     const row = (core.y + yy) * w + core.x, fr = ((yy / k) | 0) * fw;
     for (let xx = 0; xx < core.w; xx++) {
-      const i = row + xx, v = om[i] | nm[i] | (added[i] << 1) | (removed[i] << 2);
+      const i = row + xx, v = om[i] | nm[i] | (added[i] << 1) | (removed[i] << 2) | (recolor ? recolor[i] << 3 : 0);
       if (v) flags[fr + xm[xx]] |= v;
     }
   }
@@ -705,23 +730,23 @@ const count = (m) => { let c = 0; for (let i = 0; i < m.length; i++) c += m[i]; 
 // ---------- まとめ ----------
 function finish(d) {
   const { flags, w, h, p } = d;
-  const removed = new Uint8Array(w * h), added = new Uint8Array(w * h), inkm = new Uint8Array(w * h);
-  for (let i = 0; i < flags.length; i++) { const v = flags[i]; inkm[i] = v & 1; added[i] = (v >> 1) & 1; removed[i] = (v >> 2) & 1; }
-  const regions = findRegions(removed, added, w, h, p);
-  const rgba = colorize(inkm, removed, added, w, h, p.emph, p.gray || 200);
+  const removed = new Uint8Array(w * h), added = new Uint8Array(w * h), inkm = new Uint8Array(w * h), recolor = new Uint8Array(w * h);
+  for (let i = 0; i < flags.length; i++) { const v = flags[i]; inkm[i] = v & 1; added[i] = (v >> 1) & 1; removed[i] = (v >> 2) & 1; recolor[i] = (v >> 3) & 1; }
+  const regions = findRegions(removed, added, w, h, p, recolor);
+  const rgba = colorize(inkm, removed, added, w, h, p.emph, p.gray || 200, recolor);
   post({ id: d.id, rgba: rgba.buffer, regions }, [rgba.buffer]);
 }
 // 保存しておいた旗配列から全体図の画像だけを作り直す（ページの切り替え用）
 function paint(d) {
   const { flags, w, h, p } = d;
-  const removed = new Uint8Array(w * h), added = new Uint8Array(w * h), inkm = new Uint8Array(w * h);
-  for (let i = 0; i < flags.length; i++) { const v = flags[i]; inkm[i] = v & 1; added[i] = (v >> 1) & 1; removed[i] = (v >> 2) & 1; }
-  const rgba = colorize(inkm, removed, added, w, h, p.emph);
+  const removed = new Uint8Array(w * h), added = new Uint8Array(w * h), inkm = new Uint8Array(w * h), recolor = new Uint8Array(w * h);
+  for (let i = 0; i < flags.length; i++) { const v = flags[i]; inkm[i] = v & 1; added[i] = (v >> 1) & 1; removed[i] = (v >> 2) & 1; recolor[i] = (v >> 3) & 1; }
+  const rgba = colorize(inkm, removed, added, w, h, p.emph, 200, recolor);
   post({ id: d.id, rgba: rgba.buffer }, [rgba.buffer]);
 }
-function findRegions(removed, added, w, h, p) {
+function findRegions(removed, added, w, h, p, recolor) {
   const f = 4, both = new Uint8Array(w * h);
-  for (let i = 0; i < both.length; i++) both[i] = removed[i] | added[i];
+  for (let i = 0; i < both.length; i++) both[i] = removed[i] | added[i] | (recolor ? recolor[i] : 0);
   const S = maxPool(both, w, h, f);
   const D = dilate(S.m, S.w, S.h, Math.max(1, Math.round(p.cluster / f)));
   const seen = new Uint8Array(D.length), regs = [], stack = [];
@@ -743,16 +768,16 @@ function findRegions(removed, added, w, h, p) {
     }
     if (x1 < 0) continue;
     // 縮小前の画素で範囲を締め直す
-    let bx0 = Infinity, by0 = Infinity, bx1 = -1, by1 = -1, rp = 0, ap = 0;
+    let bx0 = Infinity, by0 = Infinity, bx1 = -1, by1 = -1, rp = 0, ap = 0, cp = 0;
     const X0 = x0 * f, Y0 = y0 * f, X1 = Math.min(w, (x1 + 1) * f), Y1 = Math.min(h, (y1 + 1) * f);
     for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
       const q = y * w + x;
-      if (both[q]) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; rp += removed[q]; ap += added[q]; }
+      if (both[q]) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; rp += removed[q]; ap += added[q]; if (recolor) cp += recolor[q]; }
     }
     if (bx1 < 0) continue;
     bx0 = Math.max(0, bx0 - p.pad); by0 = Math.max(0, by0 - p.pad);
     bx1 = Math.min(w, bx1 + 1 + p.pad); by1 = Math.min(h, by1 + 1 + p.pad);
-    regs.push({ x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0, removed: rp, added: ap, notes: [] });
+    regs.push({ x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0, removed: rp, added: ap, colored: cp, notes: [] });
   }
   return regs;
 }
@@ -948,18 +973,30 @@ function findRegions(removed, added, w, h, p) {
     return [a, b, -b, a, -T.sc * (c * T.cx - sn * T.cy) + T.cx + T.tx - ox, -T.sc * (sn * T.cx + c * T.cy) + T.cy + T.ty - oy];
   }
   // 最も暗いチャンネルを濃さとする（黄・水色などの色線も拾う）
-  function grayOf(ctx, w, h, keepRGBA) {
+  // 線の色の分類：0＝白（線なし）1＝黒・灰 2＝赤 3＝緑 4＝青 5＝黄・橙 6＝水色 7＝紫・桃
+  function colorClass(r, g, b) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx - mn;
+    if (mn > 235) return 0;
+    if (sat < 50) return 1;
+    let hue = mx === r ? ((g - b) / sat) % 6 : mx === g ? (b - r) / sat + 2 : (r - g) / sat + 4;
+    hue *= 60; if (hue < 0) hue += 360;
+    return hue < 20 || hue >= 330 ? 2 : hue < 70 ? 5 : hue < 160 ? 3 : hue < 200 ? 6 : hue < 260 ? 4 : 7;
+  }
+  function grayOf(ctx, w, h, keepRGBA, withColor) {
     const gray = new Uint8Array(w * h), BAND = 512;
     const rgba = keepRGBA ? new Uint8ClampedArray(w * h * 4) : null;
+    const cls = withColor ? new Uint8Array(w * h) : null;
     for (let y0 = 0; y0 < h; y0 += BAND) {
       const bh = Math.min(BAND, h - y0), d = ctx.getImageData(0, y0, w, bh).data, off = y0 * w;
       if (rgba) rgba.set(d, off * 4);
       for (let i = 0, j = 0; i < w * bh; i++, j += 4) {
         const r = d[j], g = d[j + 1], b = d[j + 2];
-        gray[off + i] = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        const m = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        gray[off + i] = m;
+        if (cls && m <= 235) cls[off + i] = colorClass(r, g, b);
       }
     }
-    return { gray, rgba };
+    return { gray, rgba, cls };
   }
   const scaleT = (T, r) => ({ ...T, tx: T.tx * r, ty: T.ty * r, cx: T.cx * r, cy: T.cy * r });
 
@@ -1165,10 +1202,12 @@ function findRegions(removed, added, w, h, p) {
       const el = (performance.now() - t0) / 1000, eta = ti ? el / ti * (tiles.length - ti) : 0;
       prog(`比較中… ${ti + 1} / ${tiles.length} 区画${ti ? `（残り 約 ${Math.ceil(eta)} 秒）` : ''}`, 6 + 86 * ti / tiles.length);
       const [ro, rn] = await Promise.all([renderRect(state.old, pageNo, S, ox, oy, tw, th), renderRect(state.neu, pageNo, S, ox, oy, tw, th, T)]);
-      const og = grayOf(ro.ctx, tw, th).gray, ng = grayOf(rn.ctx, tw, th).gray;
+      const col = kind === 'cad';   // 線の色の変更は CAD 図面だけで調べる（スキャンは色むらで誤検出が多い）
+      const go = grayOf(ro.ctx, tw, th, false, col), gn = grayOf(rn.ctx, tw, th, false, col);
+      const og = go.gray, ng = gn.gray;
       ro.cv.width = rn.cv.width = 0;
       if (prev) { const r = await prev.p; merge(r, prev.X0, prev.Y0); }
-      prev = { X0, Y0, p: call({ cmd: 'tile', oldG: og, newG: ng, w: tw, h: th, core: { x: MARGIN, y: MARGIN, w: cw, h: ch }, k, p: dp }, [og.buffer, ng.buffer]) };
+      prev = { X0, Y0, p: call({ cmd: 'tile', oldG: og, newG: ng, oldC: go.cls, newC: gn.cls, w: tw, h: th, core: { x: MARGIN, y: MARGIN, w: cw, h: ch }, k, p: dp }, [og.buffer, ng.buffer, ...(col ? [go.cls.buffer, gn.cls.buffer] : [])]) };
     }
     if (prev) { const r = await prev.p; merge(r, prev.X0, prev.Y0); }
 
@@ -1177,6 +1216,7 @@ function findRegions(removed, added, w, h, p) {
     const flagsView = flags.slice();   // 表示用に残す（ページを切り替えても再計算しないよう、圧縮して保持する）
     const fin = await call({ cmd: 'finish', flags, w: dw, h: dh, p: { cluster: Math.max(4, Math.round(+$('cluster').value * D / 300)), pad, emph: Math.max(1, Math.round(D / 300)) } }, [flags.buffer]);
     let regions = fin.regions;
+    for (const g of regions) if (g.colored) g.notes.push('線の色の変更');
     let textInfo = null;
     if (useText) {
       const changes = textDiff(io.items, inew.items, scaleT(T, 1 / S));
@@ -1322,10 +1362,11 @@ function findRegions(removed, added, w, h, p) {
       r.canvases.push(c);
     }
     const nM = r.regions.filter((g) => g.move).length;
+    const nK = r.regions.filter((g) => !g.move && g.colored && !g.removed && !g.added).length;
     const nR = r.regions.filter((g) => !g.move && g.removed && !g.added).length;
     const nA = r.regions.filter((g) => !g.move && g.added && !g.removed).length;
-    const nC = r.regions.length - nR - nA - nM;
-    const nT = r.regions.filter((g) => g.notes.length).length;
+    const nC = r.regions.length - nR - nA - nM - nK;
+    const nT = r.regions.filter((g) => g.notes.some((n) => n !== '線の色の変更')).length;
     const T = r.T, alignTxt = T.identity ? `ズレなし${r.how}` : `ズレ補正${r.how} ${(T.tx / r.dpi * MM).toFixed(2)}, ${(T.ty / r.dpi * MM).toFixed(2)} mm`;
     $('summary').innerHTML = `
       <div class="stat"><b>${r.regions.length}</b><span>変更箇所（${r.page}/${state.pageCount} ページ）</span></div>
@@ -1333,6 +1374,7 @@ function findRegions(removed, added, w, h, p) {
       <div class="stat"><b style="color:var(--added)">${nA}</b><span>追加</span></div>
       <div class="stat"><b style="color:var(--changed)">${nC}</b><span>変更（削除＋追加）</span></div>
       ${nM ? `<div class="stat"><b style="color:#0a8f6a">${nM}</b><span>移動（類似内容あり）</span></div>` : ''}
+      ${nK ? `<div class="stat"><b style="color:#c800c8">${nK}</b><span>線の色だけ変更</span></div>` : ''}
       ${nT ? `<div class="stat"><b style="color:var(--note)">${nT}</b><span>文字・注記の変更を含む</span></div>` : ''}
       <div class="stat"><b style="font-size:14px;line-height:1.9">${alignTxt}</b><span>${r.kind === 'cad' ? 'CAD' : 'スキャン'}・${r.dpi} dpi・${(r.ms / 1000).toFixed(1)} 秒</span></div>`;
     if (r.regions.length > 300)
@@ -1354,7 +1396,8 @@ function findRegions(removed, added, w, h, p) {
     setMode(r.long ? 'strip' : 'sbs');
     requestAnimationFrame(() => $('result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
-  const kindOf = (g) => g.move ? ['moved', '移動'] : g.removed && g.added ? ['changed', '変更'] : g.removed ? ['removed', '削除'] : ['added', '追加'];
+  const kindOf = (g) => g.move ? ['moved', '移動'] : g.colored && !g.removed && !g.added ? ['recolor', '色変更']
+    : g.removed && g.added ? ['changed', '変更'] : g.removed ? ['removed', '削除'] : ['added', '追加'];
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function renderList(r) {
     const el = $('list');
@@ -1436,7 +1479,8 @@ function findRegions(removed, added, w, h, p) {
           const yy = y + dy, xx = x + dx;
           if (yy >= 0 && yy < ch && xx >= 0 && xx < cw) near |= pf[yy * cw + xx];
         }
-        if (near & 2) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
+        if (near & 8) { rgba[j] = 200; rgba[j + 1] = 0; rgba[j + 2] = 200; }
+        else if (near & 2) { rgba[j] = 0; rgba[j + 1] = 90; rgba[j + 2] = 230; }
         else if (near & 4) { rgba[j] = 230; rgba[j + 1] = 0; rgba[j + 2] = 0; }
         else if (v & 1) { rgba[j] = 135; rgba[j + 1] = 135; rgba[j + 2] = 135; }
       }
@@ -1596,10 +1640,12 @@ function findRegions(removed, added, w, h, p) {
     const [ro, rn] = await Promise.all([renderRect(state.old, r.page, s, ox, oy, cw, ch),
       renderRect(state.neu, r.page, s, ox, oy, cw, ch, r.Tpt ? scaleT(r.Tpt, s) : null)]);
     if (seq !== p.seq || state.result !== r) { ro.cv.width = rn.cv.width = 0; return; }
-    const a = grayOf(ro.ctx, cw, ch).gray, b = grayOf(rn.ctx, cw, ch).gray;
+    const col = r.kind === 'cad', ga = grayOf(ro.ctx, cw, ch, false, col), gb = grayOf(rn.ctx, cw, ch, false, col);
+    const a = ga.gray, b = gb.gray;
     ro.cv.width = rn.cv.width = 0;
     const dp = { ...clipParams(r, s, r.T.identity), emph: Math.max(1, Math.round(dpr)), gray: 175 };
-    const res = await call({ cmd: 'tile', oldG: a, newG: b, w: cw, h: ch, core: { x: 0, y: 0, w: cw, h: ch }, k: 1, p: dp, wantRGBA: true }, [a.buffer, b.buffer]);
+    const res = await call({ cmd: 'tile', oldG: a, newG: b, oldC: ga.cls, newC: gb.cls, w: cw, h: ch, core: { x: 0, y: 0, w: cw, h: ch }, k: 1, p: dp, wantRGBA: true },
+      [a.buffer, b.buffer, ...(col ? [ga.cls.buffer, gb.cls.buffer] : [])]);
     if (seq !== p.seq || state.result !== r) return;
     p.el.classList.remove('busy');
     p.canvas.width = cw; p.canvas.height = ch;
@@ -1758,10 +1804,11 @@ function findRegions(removed, added, w, h, p) {
     const w = Math.max(1, Math.round(cw * Sd)), h = Math.max(1, Math.round(ch * Sd));
     const [ro, rn] = await Promise.all([renderRect(state.old, oldPage, Sd, ox, oy, w, h),
       renderRect(state.neu, newPage, Sd, ox, oy, w, h, Tn ? scaleT(Tn, Sd) : null)]);
-    const a = grayOf(ro.ctx, w, h, keep), b = grayOf(rn.ctx, w, h, keep);
+    const col = r.kind === 'cad', a = grayOf(ro.ctx, w, h, keep, col), b = grayOf(rn.ctx, w, h, keep, col);
     ro.cv.width = rn.cv.width = 0;
     const dp = clipParams(r, Sd, exact);
-    const t = await call({ cmd: 'tile', oldG: a.gray, newG: b.gray, w, h, core: { x: 0, y: 0, w, h }, k: 1, p: dp }, [a.gray.buffer, b.gray.buffer]);
+    const t = await call({ cmd: 'tile', oldG: a.gray, newG: b.gray, oldC: a.cls, newC: b.cls, w, h, core: { x: 0, y: 0, w, h }, k: 1, p: dp },
+      [a.gray.buffer, b.gray.buffer, ...(col ? [a.cls.buffer, b.cls.buffer] : [])]);
     const fl = new Uint8Array(t.flags);
     const fin = await call({ cmd: 'finish', flags: fl, w, h,
       p: { cluster: Math.max(4, Math.round(2 / MM * 72 * Sd)), pad: Math.max(2, Math.round(0.5 / MM * 72 * Sd)), emph: 1, gray: 160 } }, [fl.buffer]);
@@ -2141,7 +2188,7 @@ function findRegions(removed, added, w, h, p) {
       page.drawRectangle({ x, y: y + h, width: tw + fs * 0.5, height: fs * 1.2, color: ORANGE() });
       page.drawText(label, { x: x + fs * 0.25, y: y + h + fs * 0.25, size: fs, font, color: PDFLib.rgb(1, 1, 1) });
     });
-    const head = await textPng(out, [{ text: `${r.page} ページ目　変更箇所 ${r.regions.length} 件　（赤＝削除　青＝追加　灰＝変更なし　橙の枠＝変更箇所）`, size: 14, bold: true }], Math.min(r.wPt * sc - 20, 900));
+    const head = await textPng(out, [{ text: `${r.page} ページ目　変更箇所 ${r.regions.length} 件　（赤＝削除　青＝追加　紫＝色だけ変更　灰＝変更なし　橙の枠＝変更箇所）`, size: 14, bold: true }], Math.min(r.wPt * sc - 20, 900));
     drawImg(page, head, 10, (r.hPt + HEAD) * sc - 8);
   }
   async function detailPage(ctx, r, g, i) {
@@ -2163,7 +2210,7 @@ function findRegions(removed, added, w, h, p) {
     if (!eOld || !eNew) eOld = eNew = null;
     const res = await clipDiff(A, oldPage, newPage, clip, Tn, exact, !eOld);
     // 横長の範囲は 3 段、それ以外は 3 列
-    const caps = ['差分（赤＝削除　青＝追加）', `旧版（変更前）${oldPage} ページ`, `新版（変更後）${newPage} ページ`], CAP = 14, GAP = 10, bottom = 22;
+    const caps = ['差分（赤＝削除　青＝追加　紫＝色の変更）', `旧版（変更前）${oldPage} ページ`, `新版（変更後）${newPage} ページ`], CAP = 14, GAP = 10, bottom = 22;
     const boxes = [];
     if (cw / ch >= 1.3) {
       const bh = (top - bottom - 2 * GAP - 3 * CAP) / 3;
@@ -2207,7 +2254,7 @@ function findRegions(removed, added, w, h, p) {
     await put([{ text: '図面差分レポート', size: 20, bold: true },
       { text: `旧版：${state.oldName}`, size: 10 }, { text: `新版：${state.newName}`, size: 10 },
       { text: `作成：${new Date().toLocaleString('ja-JP')}　比較したページ：${all.length} ページ　変更箇所：合計 ${total} 件${moves ? `（うち移動 ${moves} 件）` : ''}`, size: 10 },
-      { text: '赤＝削除（旧版のみ）　青＝追加（新版のみ）　灰＝変更なし。拡大図の「旧版」「新版」は元の図面をそのまま貼っているので、拡大してもにじみません。', size: 9, color: '#5f6873' }]);
+      { text: '赤＝削除（旧版のみ）　青＝追加（新版のみ）　紫＝線の色だけ変更　灰＝変更なし。拡大図の「旧版」「新版」は元の図面をそのまま貼っているので、拡大してもにじみません。', size: 9, color: '#5f6873' }]);
     for (const r of all) {
       y -= 6;
       if (r.error) { await put([{ text: `${r.page} ページ：エラー（${r.error}）`, size: 11, bold: true, color: '#9b1c1c' }]); continue; }
