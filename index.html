@@ -266,7 +266,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.5（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.0（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -348,6 +348,13 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
             <option value="0">しない</option>
           </select>
           <span class="hint">px の数値は 300dpi 基準で自動換算</span>
+        </label>
+        <label class="field">比べ方
+          <select id="method">
+            <option value="auto" selected>自動（CAD図面は図形データで）</option>
+            <option value="raster">画像で比べる（従来の方法）</option>
+          </select>
+          <span class="hint">図形データ：PDF内の線・文字の位置と色で比べる</span>
         </label>
         <label class="field">文字の比較
           <select id="textcmp">
@@ -460,6 +467,7 @@ self.onmessage = (e) => {
     else if (d.cmd === 'tile') tile(d);
     else if (d.cmd === 'finish') finish(d);
     else if (d.cmd === 'paint') paint(d);
+    else if (d.cmd === 'vdiff') vdiff(d);
   } catch (err) { post({ id: d.id, error: String((err && err.stack) || err) }); }
 };
 
@@ -798,6 +806,78 @@ function finish(d) {
   const rgba = colorize(inkm, removed, added, w, h, p.emph, p.gray || 200, recolor);
   post({ id: d.id, rgba: rgba.buffer, regions }, [rgba.buffer]);
 }
+// ---------- 図形データでの比較（CAD 図面） ----------
+// 線・図形・文字を細かい点（約 0.1mm 間隔）に分けた点の集まりどうしを、位置で照合する。
+// 線の分け方や描く順番が違っても、同じ所に同じ線があれば点は重なるので「変更なし」になる
+function makeGrid(x, y, n, cell) {
+  const keys = new Float64Array(n), idx = new Uint32Array(n);
+  for (let i = 0; i < n; i++) { keys[i] = Math.floor(y[i] / cell) * 1048576 + Math.floor(x[i] / cell); idx[i] = i; }
+  idx.sort((a, b) => keys[a] - keys[b]);
+  const start = new Map();
+  for (let j = 0; j < n; j++) { const k = keys[idx[j]]; if (j === 0 || keys[idx[j - 1]] !== k) start.set(k, j); }
+  return { keys, idx, start, cell, n };
+}
+// (x, y) から r 以内の点ごとに fn(i, 距離²) を呼ぶ。fn が true を返したら打ち切る
+function eachNear(G, x, y, r, fn) {
+  const c = G.cell, x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c), y0 = Math.floor((y - r) / c), y1 = Math.floor((y + r) / c);
+  for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
+    const k = cy * 1048576 + cx, s0 = G.start.get(k);
+    if (s0 === undefined) continue;
+    for (let j = s0; j < G.n && G.keys[G.idx[j]] === k; j++) {
+      const i = G.idx[j]; if (fn(i)) return true;
+    }
+  }
+  return false;
+}
+function vdiff(d) {
+  const { ox, oy, oc, ok, nx, ny, nc, nk, tol, tolT, R, sp } = d;
+  const no = ox.length, nn = nx.length, cell = Math.max(tol, sp);
+  const GO = makeGrid(ox, oy, no, cell), GN = makeGrid(nx, ny, nn, cell);
+  const t2 = tol * tol;
+  // 削除：旧版の線の点の近くに新版の線の点が無い。追加はその逆（文字は文字の比較に任せる）
+  const unmatched = (ax, ay, ak, n, G, bx, by, bk) => {
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (ak[i]) continue;
+      const x = ax[i], y = ay[i];
+      if (!eachNear(G, x, y, tol, (j) => !bk[j] && (bx[j] - x) ** 2 + (by[j] - y) ** 2 <= t2)) out[i] = 1;
+    }
+    return out;
+  };
+  const rem = unmatched(ox, oy, ok, no, GN, nx, ny, nk), add = unmatched(nx, ny, nk, nn, GO, ox, oy, ok);
+  // 色の変更：同じ所に同じ種類（線・文字）の点があるのに、同じ色の点が無いもの
+  const rec = new Uint8Array(no);
+  for (let i = 0; i < no; i++) {
+    if (rem[i]) continue;
+    const x = ox[i], y = oy[i], a = oc[i], kk = ok[i], tt = kk ? tolT : tol, tt2 = tt * tt;
+    let any = false, same = false, bd = Infinity, b = 0;
+    eachNear(GN, x, y, tt, (j) => {
+      if (nk[j] !== kk) return false;
+      const dd = (nx[j] - x) ** 2 + (ny[j] - y) ** 2; if (dd > tt2) return false;
+      any = true; if (nc[j] === a) { same = true; return true; }
+      if (dd < bd) { bd = dd; b = nc[j]; }
+      return false;
+    });
+    if (!any || same) continue;
+    // 旧版のすぐ近くに新しい色が元からあるなら、隣の別の線を拾っただけとみなす
+    if (eachNear(GO, x, y, R, (j) => ok[j] === kk && oc[j] === b && (ox[j] - x) ** 2 + (oy[j] - y) ** 2 <= R * R)) continue;
+    rec[i] = 1;
+  }
+  // ぽつんと 1 点だけの違い（線の端が少し伸びた等）は除く
+  // （文字は 1 文字 1 点なので対象外）
+  const prune = (m, x, y, G, kk) => {
+    const r = 3 * sp, out = new Uint8Array(m.length);
+    for (let i = 0; i < m.length; i++) {
+      if (!m[i]) continue;
+      if (kk && kk[i]) { out[i] = 1; continue; }
+      let c = 0; eachNear(G, x[i], y[i], r, (j) => j !== i && m[j] && (x[j] - x[i]) ** 2 + (y[j] - y[i]) ** 2 <= r * r && ++c >= 2);
+      if (c >= 2) out[i] = 1;
+    }
+    return out;
+  };
+  const r1 = prune(rem, ox, oy, GO), a1 = prune(add, nx, ny, GN), c1 = prune(rec, ox, oy, GO, ok);
+  post({ id: d.id, rem: r1.buffer, add: a1.buffer, rec: c1.buffer }, [r1.buffer, a1.buffer, c1.buffer]);
+}
 // 保存しておいた旗配列から全体図の画像だけを作り直す（ページの切り替え用）
 function paint(d) {
   const { flags, w, h, p } = d;
@@ -974,12 +1054,16 @@ function findRegions(removed, added, w, h, p, recolor) {
       : `<b>スキャンした図面</b>（${size}）`;
     const dpi = +$('dpi').value || autoDpi(k, io.items.length);
     const px = io.wPt * io.hPt * (dpi / 72) ** 2;
-    $('kindInfo').innerHTML = `判定: ${what}<br>${$('dpi').value === '0' ? '自動で ' : ''}${dpi}dpi で比較します（約 ${(px / 1e6).toFixed(0)} 百万画素）。` +
-      (k === 'cad' ? 'CAD図面は線の太さ・位置が正確なので、細かい違いまで比べます。' : '');
+    const vec = $('method').value !== 'raster' && k === 'cad' && !io.nImages && !(state.infoNew && state.infoNew.nImages);
+    $('kindInfo').innerHTML = `判定: ${what}<br>` + (vec
+      ? 'PDF内の線・図形・文字のデータ（位置と色）をそのまま比べます。解像度に左右されず、線の描く順番や分け方の違いは変更になりません。'
+      : `${$('dpi').value === '0' ? '自動で ' : ''}${dpi}dpi で比較します（約 ${(px / 1e6).toFixed(0)} 百万画素）。` +
+      (k === 'cad' ? 'CAD図面は線の太さ・位置が正確なので、細かい違いまで比べます。' : ''));
     $('presets').classList.toggle('off', k === 'cad');
   }
   $('kind').addEventListener('change', updateKindInfo);
   $('dpi').addEventListener('change', updateKindInfo);
+  $('method').addEventListener('change', updateKindInfo);
   $('page').addEventListener('change', inspectSelected);
 
   // ---------- プリセット ----------
@@ -1012,6 +1096,162 @@ function findRegions(removed, added, w, h, p, recolor) {
 
   // ---------- 描画 ----------
   // ページを倍率 s で描き、(ox, oy) を左上とする w×h を返す。T（同じ倍率の画素単位）で新版を旧版の座標に移す
+  // 図形データで比べて、結果を表示用の旗配列（bit0 線あり・bit1 追加・bit2 削除・bit3 色の変更）に書き込む
+  async function vectorCompare(pageNo, T, S, k, D, dw, dh, flags, prog) {
+    const PT = 72 / MM, s = D / 72;
+    const sp = Math.min(0.1 * PT, 0.9 / s);   // 点の間隔（0.1mm 以下）
+    prog('図形データを読み取っています…', 10);
+    const [VO, VN] = await Promise.all([vectorPoints(state.old, pageNo, sp), vectorPoints(state.neu, pageNo, sp)]);
+    if (state.cancel) throw new Error('CANCEL');
+    const Tpt = T.identity ? null : scaleT(T, 1 / S);
+    if (Tpt) for (let i = 0; i < VN.x.length; i++) { const q = toOldPt(Tpt, VN.x[i], VN.y[i]); VN.x[i] = q[0]; VN.y[i] = q[1]; }
+    // 許容：位置のずれ 0.1mm（位置合わせしたときは 0.15mm）＋点の間隔の半分（同じ線でも点の置き方が新旧でずれるため）
+    const tol = (T.identity ? 0.1 : 0.15) * PT + sp / 2, tolT = Math.max(tol, 0.6 * PT);
+    prog(`図形データを比べています…（線・文字の点 ${((VO.x.length + VN.x.length) / 1e6).toFixed(1)} 百万）`, 35);
+    const res = await call({ cmd: 'vdiff', ox: VO.x, oy: VO.y, oc: VO.c, ok: VO.k, nx: VN.x, ny: VN.y, nc: VN.c, nk: VN.k,
+      tol, tolT, R: 2 * tol + sp, sp });
+    if (state.cancel) throw new Error('CANCEL');
+    const put = (x, y, bit) => {
+      const px = Math.floor(x * s), py = Math.floor(y * s);
+      if (px >= 0 && py >= 0 && px < dw && py < dh) flags[py * dw + px] |= bit;
+    };
+    const rem = new Uint8Array(res.rem), add = new Uint8Array(res.add), rec = new Uint8Array(res.rec);
+    for (let i = 0; i < VO.x.length; i++) { put(VO.x[i], VO.y[i], 1 | (rem[i] ? 4 : 0) | (rec[i] ? 8 : 0)); }
+    for (let i = 0; i < VN.x.length; i++) { put(VN.x[i], VN.y[i], 1 | (add[i] ? 2 : 0)); }
+    // 全体図の下絵（文字も含めて見えるよう、旧版・新版を表示用の解像度で描く）
+    prog('全体図を描いています…', 70);
+    const TW = 8192, TH = 4096, Td = T.identity ? null : scaleT(T, 1 / k);
+    for (let y0 = 0; y0 < dh; y0 += TH) for (let x0 = 0; x0 < dw; x0 += TW) {
+      if (state.cancel) throw new Error('CANCEL');
+      const w = Math.min(TW, dw - x0), h = Math.min(TH, dh - y0);
+      const [ro, rn] = await Promise.all([renderRect(state.old, pageNo, s, x0, y0, w, h), renderRect(state.neu, pageNo, s, x0, y0, w, h, Td)]);
+      const go = grayOf(ro.ctx, w, h).gray, gn = grayOf(rn.ctx, w, h).gray;
+      ro.cv.width = rn.cv.width = 0;
+      for (let y = 0; y < h; y++) {
+        const r = y * w, d0 = (y0 + y) * dw + x0;
+        for (let x = 0; x < w; x++) if (go[r + x] < 250 || gn[r + x] < 250) flags[d0 + x] |= 1;
+      }
+    }
+    return { nOld: VO.x.length, nNew: VN.x.length, removed: rem.reduce((a, b) => a + b, 0), added: add.reduce((a, b) => a + b, 0), recolor: rec.reduce((a, b) => a + b, 0) };
+  }
+  // ---------- 図形データの取り出し（CAD 図面） ----------
+  // PDF の描画命令から、線・図形の輪郭を sp [pt] 間隔の点に、文字を 1 文字 1 点にする（座標は表示用の pt）
+  async function vectorPoints(doc, pageNo, sp) {
+    const page = await doc.getPage(pageNo), vp = page.getViewport({ scale: 1 });
+    const ops = await page.getOperatorList(), O = pdfjsLib.OPS;
+    let occ = null; try { occ = await doc.getOptionalContentConfig(); } catch (e) { /* 無ければ全部表示 */ }
+    const X = [], Y = [], C = [], K = [];
+    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+      m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let g = { ctm: vp.transform.slice(), sc: 1, fc: 1 };
+    const stack = [], mc = []; let hidden = 0;
+    let path = [];   // [[x, y, x, y, ...]（座標は変換済み）, ...]
+    let cur = null, startPt = null;
+    const tp = (x, y) => [g.ctm[0] * x + g.ctm[2] * y + g.ctm[4], g.ctm[1] * x + g.ctm[3] * y + g.ctm[5]];
+    const cls = (c) => (c ? colorClass(c[0], c[1], c[2]) : 1);
+    const emitPoly = (pts, c) => {
+      if (!c) return;   // 白は見えないので除く
+      for (let i = 0; i + 3 < pts.length; i += 2) {
+        const x0 = pts[i], y0 = pts[i + 1], x1 = pts[i + 2], y1 = pts[i + 3], L = Math.hypot(x1 - x0, y1 - y0);
+        const n = Math.max(1, Math.ceil(L / sp));
+        for (let j = (i === 0 ? 0 : 1); j <= n; j++) { X.push(x0 + (x1 - x0) * j / n); Y.push(y0 + (y1 - y0) * j / n); C.push(c); K.push(0); }
+      }
+      if (pts.length === 2) { X.push(pts[0]); Y.push(pts[1]); C.push(c); K.push(0); }
+    };
+    const bez = (p0, p1, p2, p3, out) => {
+      const L = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) + Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) + Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+      const n = Math.max(2, Math.min(200, Math.ceil(L / sp)));
+      for (let j = 1; j <= n; j++) {
+        const t = j / n, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+        out.push(a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]);
+      }
+    };
+    const paint = (stroke, fill) => {
+      if (!hidden) for (const pts of path) {
+        if (stroke) emitPoly(pts, g.scls);
+        if (fill && (!stroke || g.fcls !== g.scls)) emitPoly(pts, g.fcls);
+      }
+      path = []; cur = null;
+    };
+    g.scls = 1; g.fcls = 1;
+    // 文字
+    let tm = [1, 0, 0, 1, 0, 0], tlm = tm, fsz = 1, cs = 0, ws = 0, hs = 1, rise = 0, lead = 0, trm = 0;
+    const fa = ops.fnArray, aa = ops.argsArray;
+    for (let i = 0; i < fa.length; i++) {
+      const f = fa[i], a = aa[i];
+      switch (f) {
+        case O.save: stack.push(g); g = { ...g }; break;
+        case O.restore: if (stack.length) g = stack.pop(); break;
+        case O.transform: g.ctm = mul(g.ctm, a); break;
+        case O.paintFormXObjectBegin: stack.push(g); g = { ...g }; if (a && a[0]) g.ctm = mul(g.ctm, a[0]); break;
+        case O.paintFormXObjectEnd: if (stack.length) g = stack.pop(); break;
+        case O.setStrokeRGBColor: g.scls = colorClass(a[0], a[1], a[2]); break;
+        case O.setFillRGBColor: g.fcls = colorClass(a[0], a[1], a[2]); break;
+        case O.beginMarkedContentProps: case O.beginMarkedContent: {
+          let vis = true;
+          if (occ && a && a[0] === 'OC' && a[1]) { try { vis = occ.isVisible(a[1]); } catch (e) { vis = true; } }
+          mc.push(!vis); if (!vis) hidden++; break;
+        }
+        case O.endMarkedContent: if (mc.length && mc.pop()) hidden--; break;
+        case O.constructPath: {
+          const [opsA, args] = a; let k = 0;
+          for (const op of opsA) {
+            if (op === O.moveTo) { const q = tp(args[k++], args[k++]); cur = [q[0], q[1]]; startPt = q; path.push(cur); }
+            else if (op === O.lineTo) { const q = tp(args[k++], args[k++]); if (!cur) { cur = [q[0], q[1]]; startPt = q; path.push(cur); } else cur.push(q[0], q[1]); }
+            else if (op === O.curveTo || op === O.curveTo2 || op === O.curveTo3) {
+              const p0 = cur ? [cur[cur.length - 2], cur[cur.length - 1]] : [0, 0];
+              let p1, p2, p3;
+              if (op === O.curveTo) { p1 = tp(args[k++], args[k++]); p2 = tp(args[k++], args[k++]); p3 = tp(args[k++], args[k++]); }
+              else if (op === O.curveTo2) { p1 = p0; p2 = tp(args[k++], args[k++]); p3 = tp(args[k++], args[k++]); }
+              else { p1 = tp(args[k++], args[k++]); p3 = tp(args[k++], args[k++]); p2 = p3; }
+              if (!cur) { cur = [p0[0], p0[1]]; path.push(cur); }
+              bez(p0, p1, p2, p3, cur);
+            } else if (op === O.closePath) { if (cur && startPt) cur.push(startPt[0], startPt[1]); }
+            else if (op === O.rectangle) {
+              const x = args[k++], y = args[k++], w = args[k++], h = args[k++];
+              const r = [tp(x, y), tp(x + w, y), tp(x + w, y + h), tp(x, y + h), tp(x, y)];
+              path.push(r.flat()); cur = null;
+            }
+          }
+          break;
+        }
+        case O.stroke: case O.closeStroke: paint(true, false); break;
+        case O.fill: case O.eoFill: paint(false, true); break;
+        case O.fillStroke: case O.eoFillStroke: case O.closeFillStroke: case O.closeEOFillStroke: paint(true, true); break;
+        case O.endPath: path = []; cur = null; break;
+        case O.beginText: tm = [1, 0, 0, 1, 0, 0]; tlm = tm; break;
+        case O.setFont: fsz = a[1] || 1; break;
+        case O.setTextMatrix: tm = a.slice(); tlm = tm; break;
+        case O.moveText: tlm = mul(tlm, [1, 0, 0, 1, a[0], a[1]]); tm = tlm; break;
+        case O.setLeadingMoveText: lead = -a[1]; tlm = mul(tlm, [1, 0, 0, 1, a[0], a[1]]); tm = tlm; break;
+        case O.nextLine: tlm = mul(tlm, [1, 0, 0, 1, 0, -lead]); tm = tlm; break;
+        case O.setLeading: lead = a[0]; break;
+        case O.setCharSpacing: cs = a[0]; break;
+        case O.setWordSpacing: ws = a[0]; break;
+        case O.setHScale: hs = a[0] / 100; break;
+        case O.setTextRise: rise = a[0]; break;
+        case O.setTextRenderingMode: trm = a[0]; break;
+        case O.showText: case O.showSpacedText: {
+          const glyphs = a[0] || [];
+          let x = 0;
+          const M = mul(g.ctm, tm), c = trm === 1 ? g.scls : g.fcls;
+          for (const gl of glyphs) {
+            if (typeof gl === 'number') { x -= gl / 1000 * fsz * hs; continue; }
+            if (!gl) continue;
+            const w = (gl.width || 0) / 1000 * fsz;
+            if (!gl.isSpace && trm !== 3 && !hidden && c) {
+              const tx = x + w * hs / 2, ty = rise + fsz * 0.35;
+              X.push(M[0] * tx + M[2] * ty + M[4]); Y.push(M[1] * tx + M[3] * ty + M[5]); C.push(c); K.push(1);
+            }
+            x += (w + cs + (gl.isSpace ? ws : 0)) * hs;
+          }
+          tm = mul(tm, [1, 0, 0, 1, x, 0]);
+          break;
+        }
+      }
+    }
+    return { x: Float32Array.from(X), y: Float32Array.from(Y), c: Uint8Array.from(C), k: Uint8Array.from(K) };
+  }
   async function renderRect(doc, pageNo, s, ox, oy, w, h, T) {
     const page = await doc.getPage(pageNo);
     const vp = page.getViewport({ scale: s });
@@ -1278,9 +1518,11 @@ function findRegions(removed, added, w, h, p, recolor) {
     const warn = [];
     let dpi = +$('dpi').value || autoDpi(kind, io.items.length);
     const area = io.wPt * io.hPt;
+    // CAD 図面で画像を含まないものは、図形データで比べる（解像度に左右されない）
+    const useVec = $('method').value !== 'raster' && kind === 'cad' && !io.nImages && !inew.nImages;
     if (area * (dpi / 72) ** 2 > MAX_ANALYSIS_PX) {
       const d2 = Math.floor(72 * Math.sqrt(MAX_ANALYSIS_PX / area));
-      warn.push(`${pageNo} ページ目は図面が大きいため、解像度を ${dpi} → ${d2} dpi に下げて処理しました。`); dpi = d2;
+      if (!useVec) warn.push(`${pageNo} ページ目は図面が大きいため、解像度を ${dpi} → ${d2} dpi に下げて処理しました。`); dpi = d2;
     }
     const S = dpi / 72, W = Math.ceil(io.wPt * S), H = Math.ceil(io.hPt * S);
     const k = Math.max(1, Math.ceil(Math.sqrt(W * H / MAX_DISPLAY_PX))), D = dpi / k;
@@ -1319,34 +1561,40 @@ function findRegions(removed, added, w, h, p, recolor) {
         openK: Math.round(+$('openK').value * r300), minArea: Math.round(+$('minArea').value * r300 * r300), emph: 1 };
     }
 
-    // --- タイル処理 ---
-    const TH = Math.min(H, Math.max(k, Math.floor(4096 / k) * k));
-    const TW = Math.min(W, Math.max(k, Math.floor(Math.min(TILE_PX / (TH + 2 * MARGIN) - 2 * MARGIN, 12000) / k) * k));
     const dw = Math.ceil(W / k), dh = Math.ceil(H / k), flags = new Uint8Array(dw * dh);
-    const tiles = []; for (let y = 0; y < H; y += TH) for (let x = 0; x < W; x += TW) tiles.push([x, y]);
-    let prev = null;
-    const merge = (res, X0, Y0) => {
-      const f = new Uint8Array(res.flags), fx = X0 / k, fy = Y0 / k;
-      for (let y = 0; y < res.fh && fy + y < dh; y++) {
-        const src = y * res.fw, dst = (fy + y) * dw + fx;
-        for (let x = 0; x < res.fw && fx + x < dw; x++) flags[dst + x] |= f[src + x];
+    let ntiles = 0, vecInfo = null;
+    if (useVec) {
+      vecInfo = await vectorCompare(pageNo, T, S, k, D, dw, dh, flags, prog);
+    } else {
+      // --- タイル処理 ---
+      const TH = Math.min(H, Math.max(k, Math.floor(4096 / k) * k));
+      const TW = Math.min(W, Math.max(k, Math.floor(Math.min(TILE_PX / (TH + 2 * MARGIN) - 2 * MARGIN, 12000) / k) * k));
+      const tiles = []; for (let y = 0; y < H; y += TH) for (let x = 0; x < W; x += TW) tiles.push([x, y]);
+      let prev = null;
+      const merge = (res, X0, Y0) => {
+        const f = new Uint8Array(res.flags), fx = X0 / k, fy = Y0 / k;
+        for (let y = 0; y < res.fh && fy + y < dh; y++) {
+          const src = y * res.fw, dst = (fy + y) * dw + fx;
+          for (let x = 0; x < res.fw && fx + x < dw; x++) flags[dst + x] |= f[src + x];
+        }
+      };
+      for (let ti = 0; ti < tiles.length; ti++) {
+        if (state.cancel) throw new Error('CANCEL');
+        const [X0, Y0] = tiles[ti], cw = Math.min(TW, W - X0), ch = Math.min(TH, H - Y0);
+        const ox = X0 - MARGIN, oy = Y0 - MARGIN, tw = cw + 2 * MARGIN, th = ch + 2 * MARGIN;
+        const el = (performance.now() - t0) / 1000, eta = ti ? el / ti * (tiles.length - ti) : 0;
+        prog(`比較中… ${ti + 1} / ${tiles.length} 区画${ti ? `（残り 約 ${Math.ceil(eta)} 秒）` : ''}`, 6 + 86 * ti / tiles.length);
+        const [ro, rn] = await Promise.all([renderRect(state.old, pageNo, S, ox, oy, tw, th), renderRect(state.neu, pageNo, S, ox, oy, tw, th, T)]);
+        const col = kind === 'cad';   // 線の色の変更は CAD 図面だけで調べる（スキャンは色むらで誤検出が多い）
+        const go = grayOf(ro.ctx, tw, th, false, col), gn = grayOf(rn.ctx, tw, th, false, col);
+        const og = go.gray, ng = gn.gray;
+        ro.cv.width = rn.cv.width = 0;
+        if (prev) { const r = await prev.p; merge(r, prev.X0, prev.Y0); }
+        prev = { X0, Y0, p: call({ cmd: 'tile', oldG: og, newG: ng, oldC: go.cls, newC: gn.cls, w: tw, h: th, core: { x: MARGIN, y: MARGIN, w: cw, h: ch }, k, p: dp }, [og.buffer, ng.buffer, ...(col ? [go.cls.buffer, gn.cls.buffer] : [])]) };
       }
-    };
-    for (let ti = 0; ti < tiles.length; ti++) {
-      if (state.cancel) throw new Error('CANCEL');
-      const [X0, Y0] = tiles[ti], cw = Math.min(TW, W - X0), ch = Math.min(TH, H - Y0);
-      const ox = X0 - MARGIN, oy = Y0 - MARGIN, tw = cw + 2 * MARGIN, th = ch + 2 * MARGIN;
-      const el = (performance.now() - t0) / 1000, eta = ti ? el / ti * (tiles.length - ti) : 0;
-      prog(`比較中… ${ti + 1} / ${tiles.length} 区画${ti ? `（残り 約 ${Math.ceil(eta)} 秒）` : ''}`, 6 + 86 * ti / tiles.length);
-      const [ro, rn] = await Promise.all([renderRect(state.old, pageNo, S, ox, oy, tw, th), renderRect(state.neu, pageNo, S, ox, oy, tw, th, T)]);
-      const col = kind === 'cad';   // 線の色の変更は CAD 図面だけで調べる（スキャンは色むらで誤検出が多い）
-      const go = grayOf(ro.ctx, tw, th, false, col), gn = grayOf(rn.ctx, tw, th, false, col);
-      const og = go.gray, ng = gn.gray;
-      ro.cv.width = rn.cv.width = 0;
       if (prev) { const r = await prev.p; merge(r, prev.X0, prev.Y0); }
-      prev = { X0, Y0, p: call({ cmd: 'tile', oldG: og, newG: ng, oldC: go.cls, newC: gn.cls, w: tw, h: th, core: { x: MARGIN, y: MARGIN, w: cw, h: ch }, k, p: dp }, [og.buffer, ng.buffer, ...(col ? [go.cls.buffer, gn.cls.buffer] : [])]) };
+      ntiles = tiles.length;
     }
-    if (prev) { const r = await prev.p; merge(r, prev.X0, prev.Y0); }
 
     prog('変更箇所をまとめています…', 94);
     const pad = Math.max(2, Math.round(15 * D / 300));
@@ -1367,7 +1615,7 @@ function findRegions(removed, added, w, h, p, recolor) {
 
     return { page: pageNo, dpi, D, k, S, W, H, dw, dh, wPt: io.wPt, hPt: io.hPt, annotsOld: io.annots, annotsNew: inew.annots,
       itemsOld: io.items, itemsNew: inew.items, Tpt: T.identity ? null : scaleT(T, 1 / S),
-      flagsRLE: rle(flagsView), regions, T, how, kind, dp, textInfo, warn, ms: performance.now() - t0, ntiles: tiles.length };
+      flagsRLE: rle(flagsView), regions, T, how, kind, dp, textInfo, warn, ms: performance.now() - t0, ntiles, vec: !!vecInfo, vecInfo };
   }
   // 旗配列は大半が 0 なので、同じ値の連続をまとめて圧縮して持つ
   function rle(a) {
@@ -1533,7 +1781,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       ${nM ? `<div class="stat"><b style="color:#0a8f6a">${nM}</b><span>移動（類似内容あり）</span></div>` : ''}
       ${nK ? `<div class="stat"><b style="color:#c800c8">${nK}</b><span>色だけ変更</span></div>` : ''}
       ${nT ? `<div class="stat"><b style="color:var(--note)">${nT}</b><span>文字・注記の変更を含む</span></div>` : ''}
-      <div class="stat"><b style="font-size:14px;line-height:1.9">${alignTxt}</b><span>${r.kind === 'cad' ? 'CAD' : 'スキャン'}・${r.dpi} dpi・${(r.ms / 1000).toFixed(1)} 秒</span></div>`;
+      <div class="stat"><b style="font-size:14px;line-height:1.9">${alignTxt}</b><span>${r.kind === 'cad' ? 'CAD' : 'スキャン'}・${r.vec ? '図形データで比較' : `${r.dpi} dpi`}・${(r.ms / 1000).toFixed(1)} 秒</span></div>`;
     if (r.regions.length > 300)
       showWarn('変更箇所がとても多く検出されました。位置合わせがうまくいっていない可能性があります。図面の種類や「ズレの許容幅」を見直してください。');
     renderList(r);
@@ -2096,13 +2344,16 @@ function findRegions(removed, added, w, h, p, recolor) {
       const pr = pairs[i], A = pr.a, B = pr.b;
       prog(`移動したブロックの中を比べています… ${i + 1} / ${pairs.length}`, 96 + 4 * i / pairs.length);
       // 移動量は、中の文字の位置の差から求める（文字が少なければ、箇所の中心どうしの差）
-      const itemsBnew = (B.r.itemsNew || []).filter((t) => B.items.includes(t));
+      let itemsBnew = (B.r.itemsNew || []).filter((t) => B.items.includes(t));
       let d = blockDelta(A.items, itemsBnew), exact = !!d;
       if (!d) {
         const pa = regionPt(A.r, A.g), pb = regionPt(B.r, B.g);
         const [bx, by] = toNewPt(B.r.Tpt, (pb.x0 + pb.x1) / 2, (pb.y0 + pb.y1) / 2);
         d = { dx: bx - (pa.x0 + pa.x1) / 2, dy: by - (pa.y0 + pa.y1) / 2 };
       }
+      // ブロックのすぐ近く（15mm 以内）の削除で、移動先にも同じだけずれた位置に追加があるもの（題名など）はブロックに含める
+      absorbNear(A, B, d, cands, used);
+      itemsBnew = (B.r.itemsNew || []).filter((t) => B.items.includes(t));
       const pair = { a: A, b: B, score: pr.score, byShape: pr.byShape, Tn: { identity: false, th: 0, sc: 1, cx: 0, cy: 0, tx: -d.dx, ty: -d.dy }, exact };
       let inner = null;
       try { inner = await compareBlocks(pair, false); } catch (e) { console.error(e); }
@@ -2126,7 +2377,38 @@ function findRegions(removed, added, w, h, p, recolor) {
       A.g.notes = [`移動の可能性：新版 ${B.r.page} ページ（${mm(B.r, B.g.x)}, ${mm(B.r, B.g.y)} mm）に類似内容あり（類似度 ${pct}）`, innerNote, ...keep(A.g)];
       B.g.notes = [`旧版 ${A.r.page} ページ（${mm(A.r, A.g.x)}, ${mm(A.r, A.g.y)} mm）と類似内容あり（類似度 ${pct}）`, innerNote, ...keep(B.g)];
     }
+    // ブロックに含めた箇所を一覧から外し、番号を振り直す
+    if (pairs.length) {
+      for (const r of done) if (r.regions.some((g) => g.absorbed)) r.regions = orderRegions(r.regions.filter((g) => !g.absorbed), r.dw, r.dh, r.D);
+      for (const pr of pairs) {
+        pr.a.idx = pr.a.r.regions.indexOf(pr.a.g); pr.b.idx = pr.b.r.regions.indexOf(pr.b.g);
+        pr.a.g.move.other.idx = pr.b.idx; pr.b.g.move.other.idx = pr.a.idx;
+      }
+    }
     return pairs.length;
+  }
+  function absorbNear(A, B, d, cands, used) {
+    const PT = 72 / MM, near = 15 * PT, hit = 3 * PT;
+    const pa = regionPt(A.r, A.g);
+    const cen = (c) => { const q = regionPt(c.r, c.g); return [(q.x0 + q.x1) / 2, (q.y0 + q.y1) / 2, q]; };
+    for (const R of cands.rem) {
+      if (R.r !== A.r || R === A || R.g.absorbed || used.has(`a${R.r.page}:${R.idx}`)) continue;
+      const [rx, ry, q] = cen(R);
+      const gap = Math.hypot(Math.max(0, pa.x0 - q.x1, q.x0 - pa.x1), Math.max(0, pa.y0 - q.y1, q.y0 - pa.y1));
+      if (gap > near) continue;
+      const S = cands.add.find((c) => {
+        if (c.r !== B.r || c === B || c.g.absorbed || used.has(`b${c.r.page}:${c.idx}`)) return false;
+        const [sx, sy] = cen(c), [nx, ny] = toNewPt(c.r.Tpt, sx, sy);
+        return Math.hypot(nx - (rx + d.dx), ny - (ry + d.dy)) <= hit;
+      });
+      if (!S) continue;
+      for (const [P, Q] of [[A.g, R.g], [B.g, S.g]]) {
+        const x0 = Math.min(P.x, Q.x), y0 = Math.min(P.y, Q.y);
+        P.w = Math.max(P.x + P.w, Q.x + Q.w) - x0; P.h = Math.max(P.y + P.h, Q.y + Q.h) - y0; P.x = x0; P.y = y0;
+        Q.absorbed = true;
+      }
+      A.items = A.items.concat(R.items); B.items = B.items.concat(S.items);
+    }
   }
 
   // ---------- 拡大図（変更箇所を高解像度で描き直す） ----------
@@ -2522,7 +2804,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       tx.oncomplete = () => res(out && out.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
     });
   };
-  const SETTINGS = ['kind', 'dpi', 'tolerance', 'minArea', 'openK', 'threshold', 'cluster', 'align', 'textcmp'];
+  const SETTINGS = ['kind', 'dpi', 'tolerance', 'minArea', 'openK', 'threshold', 'cluster', 'align', 'textcmp', 'method'];
   async function saveHistory() {
     const all = [...state.results.values()].filter((r) => !r.error);
     if (!all.length || !state.oldBytes || !state.neuBytes) return;
