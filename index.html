@@ -178,10 +178,10 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); color: var(--ac
 .overlay { position: absolute; inset: 0; pointer-events: none; }
 .overlay .ob { pointer-events: auto; cursor: pointer; }
 .ob { position: absolute; border: 2px solid var(--box); border-radius: 2px; min-width: 8px; min-height: 8px; }
-.mk { position: absolute; border: 2px solid; border-radius: 2px; pointer-events: none; }
-.mk.mo { border-color: #e60000; background: rgba(230,0,0,.08); }
-.mk.mn { border-color: #005ae6; background: rgba(0,90,230,.08); }
-.mk span { position: absolute; left: -2px; bottom: 100%; font-size: 11px; line-height: 1; padding: 2px 3px; color: #fff; border-radius: 2px 2px 0 0; white-space: nowrap; }
+.mk { position: absolute; border: 1.5px dashed; border-radius: 3px; pointer-events: none; }
+.mk.mo { border-color: #e60000; }
+.mk.mn { border-color: #005ae6; }
+.mk span { position: absolute; left: 100%; top: -9px; margin-left: 2px; font-size: 10px; line-height: 1; padding: 1px 3px; color: #fff; border-radius: 2px; white-space: nowrap; opacity: .9; }
 .mk.mo span { background: #e60000; } .mk.mn span { background: #005ae6; }
 .ob span {
   position: absolute; left: -2px; bottom: 100%; background: var(--box); color: #fff;
@@ -266,7 +266,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.4（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 3.5（2026-12-10）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -1798,7 +1798,7 @@ function findRegions(removed, added, w, h, p, recolor) {
       for (const [q, c] of rects) {
         if (!q) continue;
         const [x0, y0] = f(q[0], q[1]), [x1, y1] = f(q[2], q[3]);
-        html += `<div class="mk ${c}" style="left:${x0 - 2}px;top:${y0 - 2}px;width:${x1 - x0 + 4}px;height:${y1 - y0 + 4}px">${multi ? `<span>${i + 1}-${j + 1}</span>` : ''}</div>`;
+        html += `<div class="mk ${c}" style="left:${x0 - 4}px;top:${y0 - 4}px;width:${x1 - x0 + 8}px;height:${y1 - y0 + 8}px">${multi ? `<span>${i + 1}-${j + 1}</span>` : ''}</div>`;
       }
     });
     return html;
@@ -1810,8 +1810,8 @@ function findRegions(removed, added, w, h, p, recolor) {
       const x = (g.x * k - v.cx) * v.z + W / 2, y = (g.y * k - v.cy) * v.z + H / 2, w = g.w * k * v.z, h = g.h * k * v.z;
       if (x + w < -20 || y + h < -20 || x > W + 20 || y > H + 20) return;
       html += `<div class="ob${i === state.detailIdx ? ' sel' : ''}" data-i="${i}" style="left:${x - 3}px;top:${y - 3}px;width:${w + 6}px;height:${h + 6}px"><span>${i + 1}</span></div>`;
-      // 小枠は文字が読める程度に拡大しているときだけ描く
-      if (v.z >= 1) html += markBoxes(g, i, p.key, (px, py) => [(px - v.cx) * v.z + W / 2, (py - v.cy) * v.z + H / 2]);
+      // 小枠は、一覧で選んだ変更箇所だけに、文字が読める程度に拡大しているときだけ描く（図を隠さないように）
+      if (v.z >= 1 && i === state.detailIdx) html += markBoxes(g, i, p.key, (px, py) => [(px - v.cx) * v.z + W / 2, (py - v.cy) * v.z + H / 2]);
     });
     p.boxes.innerHTML = html;
   }
