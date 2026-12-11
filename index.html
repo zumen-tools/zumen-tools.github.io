@@ -84,6 +84,16 @@ h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: .02em; }
   background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
   padding: 20px; margin-bottom: 16px;
 }
+.fit { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 0 16px; }
+@media (max-width: 760px) { .fit { grid-template-columns: 1fr; } }
+.fit > div { background: var(--surface); border: 1px solid var(--border); border-left-width: 5px; border-radius: 10px; padding: 12px 16px; }
+.fit .good { border-left-color: #1a9f5a; }
+.fit .weak { border-left-color: #e08a00; }
+.fit h2 { font-size: 15px; margin: 0 0 6px; }
+.fit .good h2 { color: #1a9f5a; } .fit .weak h2 { color: #c77700; }
+.fit ul { margin: 0; padding-left: 1.2em; font-size: 13.5px; line-height: 1.7; }
+.fit li small { color: var(--muted); }
+.fitnote { font-size: 13px; color: var(--muted); margin: -8px 0 16px; }
 .step-title { font-size: 15px; font-weight: 700; margin: 0 0 12px; }
 .files { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 640px) { .files { grid-template-columns: 1fr; } }
@@ -292,9 +302,35 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.2（2026-12-10）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.3（2026-12-11）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
+
+  <div class="fit">
+    <div class="good">
+      <h2>◎ 得意なこと</h2>
+      <ul>
+        <li><b>CADから出したPDF</b>の、線や文字の追加・削除を細かい所まで拾えます</li>
+        <li>文字の書き換えを「8k427 → 8k437」のように書き出します（小さな文字でも）</li>
+        <li>何mもある長い図面</li>
+        <li>線や文字の<b>色だけ</b>の変更（黒 → 赤 など）</li>
+        <li>図のまとまりが<b>別の場所・別のページに移った</b>こと</li>
+        <li>ページが<b>増えた・減った・入れ替わった</b>図面</li>
+      </ul>
+    </div>
+    <div class="weak">
+      <h2>△ 苦手なこと</h2>
+      <ul>
+        <li><b>紙をスキャンした図面</b>：紙のゆがみや汚れが「変更」と出ることがあります。文字が何から何に変わったかは書き出せません</li>
+        <li><b>文字が線で描かれたPDF</b>：変わった場所は示せますが、文字の中身は読めません</li>
+        <li><b>ほんのわずかな動き</b>（約0.2mmより小さい）や、ほかの線とぴったり重なった所の変化は見落とすことがあります</li>
+        <li><b>縮尺を変えた図面</b>や、大きく傾いたスキャン（2°くらいより大きい）</li>
+        <li><b>Word・Excelなどの文書</b>：1行増えると後ろが全部ずれて、全部「変更」になります</li>
+        <li>「移動」やページの組み合わせは<b>推測</b>です <small>（違っていたら画面で直せます）</small></li>
+      </ul>
+    </div>
+  </div>
+  <p class="fitnote">比較結果は確認のお手伝いです。最後は必ず人の目で確かめてください。</p>
 
   <section class="card">
     <p class="step-title">① 図面PDFを選ぶ</p>
