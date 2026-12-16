@@ -302,7 +302,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
 </head>
 <body>
 <main>
-  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.3（2026-12-11）</small></h1>
+  <h1>図面差分チェッカー <small style="font-size:12px;font-weight:400;color:var(--muted)">版 4.4（2026-12-16）</small></h1>
   <p class="lead">旧版と新版の図面PDFを重ね、<b style="color:var(--removed)">削除＝赤</b>、<b style="color:var(--added)">追加＝青</b>で変更点をハイライトします。CADから出力した超長尺・極小文字の図面にも、スキャン図面にも使えます。</p>
   <div class="privacy">🔒 図面はこのPCのブラウザ内だけで処理されます。どこにも送信されません。</div>
 
@@ -324,7 +324,7 @@ tbody tr:hover, tbody tr.sel { background: var(--surface-2); }
         <li><b>紙をスキャンした図面</b>：紙のゆがみや汚れが「変更」と出ることがあります。文字が何から何に変わったかは書き出せません</li>
         <li><b>文字が線で描かれたPDF</b>：変わった場所は示せますが、文字の中身は読めません</li>
         <li><b>ほんのわずかな動き</b>（約0.2mmより小さい）や、ほかの線とぴったり重なった所の変化は見落とすことがあります</li>
-        <li><b>縮尺を変えた図面</b>や、大きく傾いたスキャン（2°くらいより大きい）</li>
+        <li><b>縮尺の違う図面</b>：A3とA4のような紙の大きさの違いは自動で合わせますが、それ以外の拡大・縮小は合わないことがあります（文字データのない図面）。大きく傾いたスキャン（2°くらいより大きい）も苦手です</li>
         <li><b>Word・Excelなどの文書</b>：1行増えると後ろが全部ずれて、全部「変更」になります</li>
         <li>「移動」やページの組み合わせは<b>推測</b>です <small>（違っていたら画面で直せます）</small></li>
       </ul>
@@ -768,14 +768,16 @@ function chamferDT(m, w, h, cap) {
   return d;
 }
 // 新版→旧版の変換 p_old = sc·R(th)·(p_new − c) + c + t を推定（座標は旧版画像の画素）
-function estimate(oldM, w, h, newM, nw, nh, cx, cy) {
+// scales：試す縮尺（例：A3 と A4 なら 1 と約 1.41）。縮尺の違う紙に出した図面も合わせられるようにする
+function estimate(oldM, w, h, newM, nw, nh, cx, cy, scales) {
   const long = Math.max(w, h);
   const fCoarse = Math.max(1, Math.ceil(long / 400)), fFine = Math.max(1, Math.ceil(long / 3000));
   const levels = [];
   for (let f = fCoarse; f > fFine; f = Math.ceil(f / 2)) levels.push(f);
   levels.push(fFine);
   const CAP = 8;
-  let th = 0, sc = 1, tx = 0, ty = 0, best = 0, idCost = 0;
+  let th = 0, sc = 1, tx = 0, ty = 0, best = 0, idCost = 0, sc0 = 1;
+  const SCs = scales && scales.length ? scales : [1];
   levels.forEach((f, li) => {
     const o = maxPool(oldM, w, h, f), dt = chamferDT(o.m, o.w, o.h, CAP), n = maxPool(newM, nw, nh, f);
     const idx = []; for (let i = 0; i < n.m.length; i++) if (n.m[i]) idx.push(i);
@@ -801,11 +803,15 @@ function estimate(oldM, w, h, newM, nw, nh, cx, cy) {
     if (li === 0) {
       let b = Infinity;
       const rx = Math.round(0.15 * ow), ry = Math.round(0.15 * oh);
-      for (let a = -6; a <= 6; a++) {
-        const T = a * 0.25 * Math.PI / 180;
-        for (let j = -ry; j <= ry; j++) for (let i = -rx; i <= rx; i++) {
-          const c = cost(T, 1, i * f, j * f);
-          if (c < b) { b = c; th = T; tx = i * f; ty = j * f; }
+      for (const S0 of SCs) {
+        // 新版の紙の中心が旧版の紙の中心に来る位置を起点に探す
+        const bx = Math.round(-S0 * (nw / 2 - cx) / f), by = Math.round(-S0 * (nh / 2 - cy) / f), A = S0 === 1 ? 6 : 2;
+        for (let a = -A; a <= A; a++) {
+          const T = a * 0.25 * Math.PI / 180;
+          for (let j = by - ry; j <= by + ry; j++) for (let i = bx - rx; i <= bx + rx; i++) {
+            const c = cost(T, S0, i * f, j * f);
+            if (c < b) { b = c; th = T; sc = S0; sc0 = S0; tx = i * f; ty = j * f; }
+          }
         }
       }
     }
@@ -817,7 +823,7 @@ function estimate(oldM, w, h, newM, nw, nh, cx, cy) {
           [th + as, sc, tx, ty], [th - as, sc, tx, ty], [th, sc * (1 + as), tx, ty], [th, sc * (1 - as), tx, ty]];
         let bi = -1, bc = cur;
         for (let k = 0; k < cand.length; k++) {
-          if (cand[k][1] <= 0.8 || cand[k][1] >= 1.25) continue;
+          if (cand[k][1] <= 0.8 * sc0 || cand[k][1] >= 1.25 * sc0) continue;
           const c = cost(...cand[k]); if (c < bc - 1e-9) { bc = c; bi = k; }
         }
         if (bi < 0) break;
@@ -837,7 +843,7 @@ function prepare(d) {
   else if (p.kind === 'cad') thrOld = thrNew = 235;
   else { thrOld = otsu(p.blur ? blur3(oldG, w, h) : oldG); thrNew = otsu(p.blur ? blur3(newG, nw, nh) : newG); }
   let T = null;
-  if (p.estimate) T = estimate(inkMask(oldG, w, h, p.blur, thrOld), w, h, inkMask(newG, nw, nh, p.blur, thrNew), nw, nh, d.cx, d.cy);
+  if (p.estimate) T = estimate(inkMask(oldG, w, h, p.blur, thrOld), w, h, inkMask(newG, nw, nh, p.blur, thrNew), nw, nh, d.cx, d.cy, p.scales);
   post({ id: d.id, thrOld, thrNew, T });
 }
 
@@ -1530,6 +1536,11 @@ function findRegions(removed, added, w, h, p, recolor) {
     }
     return { gray, rgba, cls };
   }
+  // 旧版と新版の紙の大きさの比（A3 と A4 なら約 1.41）。1 と大きく違えば、その縮尺も試す
+  function paperScales(io, inew) {
+    const r = Math.sqrt((io.wPt * io.hPt) / (inew.wPt * inew.hPt));
+    return Math.abs(r - 1) > 0.03 ? [1, r] : [1];
+  }
   const scaleT = (T, r) => ({ ...T, tx: T.tx * r, ty: T.ty * r, cx: T.cx * r, cy: T.cy * r });
 
   // ---------- 文字での位置合わせ・比較 ----------
@@ -1778,7 +1789,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const ga = grayOf(ra.ctx, aw, ah).gray, gb = grayOf(rb.ctx, anw, anh).gray;
     ra.cv.width = rb.cv.width = 0;
     const prep = await call({ cmd: 'prepare', oldG: ga, w: aw, h: ah, newG: gb, nw: anw, nh: anh, cx: aw / 2, cy: ah / 2,
-      p: { kind, blur, threshold: +$('threshold').value || 0, estimate: needEstimate } }, [ga.buffer, gb.buffer]);
+      p: { kind, blur, threshold: +$('threshold').value || 0, estimate: needEstimate, scales: paperScales(io, inew) } }, [ga.buffer, gb.buffer]);
     let T;
     if (Tt) {
       how = '（文字の位置から）';
@@ -1792,7 +1803,8 @@ function findRegions(removed, added, w, h, p, recolor) {
     const r300 = dpi / 300;
     let dp;
     if (kind === 'cad') {
-      const tol = T.identity ? 1 : Math.max(1, Math.round(0.1 / MM * dpi));
+      // 縮尺を合わせたときは線の太さも変わるので、その分だけ許容幅を広げる（A3↔A4 で約 0.2mm）
+      const tol = T.identity ? 1 : Math.max(1, Math.round((0.1 + 0.25 * Math.abs(T.sc - 1)) / MM * dpi));
       dp = { blur: false, thrOld: prep.thrOld, thrNew: prep.thrNew, tol, openK: 0, minArea: T.identity ? 4 : Math.max(4, tol * tol), emph: 1 };
     } else {
       dp = { blur: true, thrOld: prep.thrOld, thrNew: prep.thrNew, tol: Math.round(+$('tolerance').value * r300),
@@ -2019,7 +2031,7 @@ function findRegions(removed, added, w, h, p, recolor) {
     const nA = r.regions.filter((g) => !g.move && g.added && !g.removed).length;
     const nC = r.regions.length - nR - nA - nM - nK;
     const nT = r.regions.filter((g) => g.notes.some((n) => n !== '色の変更')).length;
-    const T = r.T, alignTxt = T.identity ? `ズレなし${r.how}` : `ズレ補正${r.how} ${(T.tx / r.dpi * MM).toFixed(2)}, ${(T.ty / r.dpi * MM).toFixed(2)} mm`;
+    const T = r.T, alignTxt = T.identity ? `ズレなし${r.how}` : Math.abs(T.sc - 1) > 0.01 ? `縮尺を合わせました${r.how}（新版を ${Math.round(T.sc * 100)}% に${T.sc > 1 ? '拡大' : '縮小'}）` : `ズレ補正${r.how} ${(T.tx / r.dpi * MM).toFixed(2)}, ${(T.ty / r.dpi * MM).toFixed(2)} mm`;
     $('summary').innerHTML = `
       <div class="stat"><b>${r.regions.length}</b><span>変更箇所（${pairsId() ? `${r.page}/${state.pageCount} ページ` : `旧版 ${PO(r.page)}・新版 ${PN(r.page)} ページ`}）</span></div>
       <div class="stat"><b style="color:var(--removed)">${nR}</b><span>削除</span></div>
